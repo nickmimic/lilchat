@@ -22,7 +22,13 @@ trap cleanup INT TERM
 port_open() { curl -s -o /dev/null --max-time 1 "http://localhost:$1/" ; }
 
 # ── Python ────────────────────────────────────────────────────────────────
-if ! command -v python3 >/dev/null 2>&1; then
+# Prefer the project venv (pywebview and friends live there); fall back to
+# the system python3 for a bare server-only run.
+if [ -x "$DIR/.venv/bin/python" ]; then
+    PY="$DIR/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PY="$(command -v python3)"
+else
     echo "Python 3 not found."
     echo "Install it with:  brew install python3"
     echo "or download from: https://www.python.org/downloads/"
@@ -64,7 +70,7 @@ if port_open $PORT_LILCHAT; then
 fi
 
 echo "Starting lilchat..."
-python3 "$DIR/proxy.py" &
+"$PY" "$DIR/proxy.py" &
 LILCHAT_PID=$!
 for i in $(seq 1 10); do
     port_open $PORT_LILCHAT && break

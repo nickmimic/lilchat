@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Chat</title>
+<link rel="icon" href="data:,">
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -566,6 +567,44 @@ body {
 #import-status:empty { display: none; }
 #import-status.ok { color: var(--accent); }
 #import-status.err { color: var(--danger); }
+
+/* settings: keys, toggles, service status */
+.key-row { display: flex; gap: 6px; }
+.key-row input { flex: 1; min-width: 0; }
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+  line-height: 1.45;
+}
+.check-row input {
+  accent-color: var(--accent);
+  width: 15px; height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.check-row small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+#service-status {
+  display: flex;
+  gap: 12px;
+  padding: 2px 8px 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+#service-status .st { display: flex; align-items: center; gap: 5px; }
+#service-status .st::before {
+  content: '';
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+#service-status .st.on::before { background: #22c55e; }
+#sidebar.collapsed #service-status { display: none; }
+#settings-status:empty { display: none; }
 </style>
 </head>
 <body>
@@ -578,6 +617,7 @@ body {
   </div>
   <div id="chat-list"></div>
   <div id="sidebar-bottom">
+    <div id="service-status"></div>
     <button id="settings-btn">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -620,33 +660,57 @@ body {
       <button id="close-settings">✕</button>
     </div>
 
+    <div class="field-hint" id="settings-status"></div>
+
     <div class="field-group">
-      <div class="modal-section-title">Provider</div>
+      <div class="modal-section-title">Providers</div>
+
+      <div class="field">
+        <label class="field-label">LLM server</label>
+        <input type="text" id="s-llm" placeholder="http://localhost:8086">
+        <span class="field-hint">Anything serving an OpenAI-compatible <code>/v1/chat/completions</code>, e.g. <code>mlx_lm.server</code>.</span>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Claude API key</label>
+        <div class="key-row">
+          <input type="password" id="s-key-claude" placeholder="sk-ant-…" autocomplete="off">
+          <button class="small-btn" id="clear-key-claude" type="button">Clear</button>
+        </div>
+        <span class="field-hint" id="hint-key-claude"></span>
+      </div>
+
+      <div class="field">
+        <label class="field-label">OpenAI API key</label>
+        <div class="key-row">
+          <input type="password" id="s-key-openai" placeholder="sk-…" autocomplete="off">
+          <button class="small-btn" id="clear-key-openai" type="button">Clear</button>
+        </div>
+        <span class="field-hint" id="hint-key-openai"></span>
+      </div>
+    </div>
+
+    <div class="field-group">
+      <div class="modal-section-title">Chat</div>
 
       <div class="field">
         <label class="field-label">Provider</label>
         <select id="s-provider">
+          <option value="lan">Local / LAN model</option>
           <option value="claude">Claude (Anthropic)</option>
           <option value="openai">OpenAI</option>
-          <option value="lan">Custom / LAN</option>
         </select>
       </div>
 
-      <div class="field" id="s-model-field">
+      <div class="field">
         <label class="field-label">Model</label>
         <input type="text" id="s-model" placeholder="model name">
-        <span class="field-hint">e.g. claude-sonnet-4-6, gpt-4o, or full local path</span>
+        <span class="field-hint">Whatever your server expects — a model name, or the full path for mlx.</span>
       </div>
 
-      <div class="field" id="s-apikey-field">
-        <label class="field-label">API Key</label>
-        <input type="password" id="s-apikey" placeholder="sk-…">
-      </div>
-
-      <div class="field" id="s-baseurl-field" style="display:none">
-        <label class="field-label">Base URL</label>
-        <input type="text" id="s-baseurl" placeholder="http://192.168.1.x:8086">
-        <span class="field-hint">The full URL to your local server</span>
+      <div class="field">
+        <label class="field-label">System prompt</label>
+        <textarea id="s-sysprompt" placeholder="Optional. Sent as the first message."></textarea>
       </div>
     </div>
 
@@ -654,16 +718,20 @@ body {
       <div class="modal-section-title">Search</div>
       <div class="field">
         <label class="field-label">SearXNG URL</label>
-        <input type="text" id="s-searxng" placeholder="http://192.168.1.x:8080" value="">
-        <span class="field-hint">Your SearXNG instance. Leave blank to disable search.</span>
+        <input type="text" id="s-searxng" placeholder="http://localhost:8888">
       </div>
+      <label class="check-row">
+        <input type="checkbox" id="s-searxng-auto">
+        <span>Start SearXNG with lilchat when it isn't already running</span>
+      </label>
     </div>
 
     <div class="field-group">
-      <div class="modal-section-title">System Prompt</div>
-      <div class="field">
-        <textarea id="s-sysprompt" placeholder="Optional system prompt…"></textarea>
-      </div>
+      <div class="modal-section-title">Network</div>
+      <label class="check-row">
+        <input type="checkbox" id="s-lan">
+        <span>Allow other devices on my network<small id="lan-hint"></small></span>
+      </label>
     </div>
 
     <div class="field-group">
@@ -685,47 +753,49 @@ body {
 </div>
 
 <script>
-// ── Storage keys ──────────────────────────────────────────────────────────
-const SETTINGS_KEY = 'chat_settings';
-const CHATS_KEY    = 'chat_history';
+// ── Server API ────────────────────────────────────────────────────────────
+// Everything persistent lives in ~/Library/Application Support/lilchat and is
+// reached through /api/*. The page never holds API keys: the server adds them
+// to upstream requests. A custom header on writes means a foreign web page
+// cannot drive this API without a CORS preflight we never answer.
+async function apiGet(path) {
+  const r = await fetch(path, { headers: { 'Accept': 'application/json' } });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(e.error || `HTTP ${r.status}`);
+  }
+  return r.json();
+}
 
-// ── State ─────────────────────────────────────────────────────────────────
-const APP_HOST = window.location.host;
-let settings = {
-  provider: 'lan',
-  model: '',
-  apiKey: '',
-  baseUrl: `http://${APP_HOST}`,
-  searxngUrl: `http://${APP_HOST}`,
-  systemPrompt: '',
-};
-
-let chats = {};       // { id: { title, messages: [{role,content}] } }
-let activeChatId = null;
-let isStreaming = false;
+async function apiWrite(path, method, body) {
+  const r = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 const genId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
-function saveSettings() {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-}
-function loadSettings() {
-  try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY));
-    if (s) settings = { ...settings, ...s };
-  } catch {}
-}
+// ── State ─────────────────────────────────────────────────────────────────
+let settings = null;      // from /api/settings; apiKeys arrive as { set: bool }
+let chatIndex = [];       // [{id, title, updatedAt, sourceId?}] — the light list
+const chats = {};         // full chat bodies, loaded when a chat is opened
+let activeChatId = null;
+let isStreaming = false;
+let pendingKeys = { claude: null, openai: null };  // null=unchanged, ''=clear, text=new
 
-function saveChats() {
-  localStorage.setItem(CHATS_KEY, JSON.stringify(chats));
-}
-function loadChats() {
-  try {
-    const c = JSON.parse(localStorage.getItem(CHATS_KEY));
-    if (c) chats = c;
-  } catch {}
+async function persistChat(chat) {
+  const res = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}`, 'PUT', chat);
+  const i = chatIndex.findIndex(e => e.id === chat.id);
+  if (i >= 0) chatIndex[i] = res.chat;
+  else chatIndex.push(res.chat);
+  return res.chat;
 }
 
 function scrollBottom() {
@@ -769,67 +839,69 @@ function renderChatList() {
   const list = $('chat-list');
   list.innerHTML = '';
 
-  const ids = Object.keys(chats).sort((a, b) => chatTime(b) - chatTime(a));
-  if (ids.length === 0) return;
+  const entries = [...chatIndex].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (entries.length === 0) return;
 
-  const todayIds = [], olderIds = [];
+  const todayEntries = [], olderEntries = [];
   const dayMs = 86400000;
   const now = Date.now();
-  ids.forEach(id => {
-    (now - chatTime(id) < dayMs ? todayIds : olderIds).push(id);
+  entries.forEach(e => {
+    (now - (e.updatedAt || 0) < dayMs ? todayEntries : olderEntries).push(e);
   });
 
-  function addSection(label, sectionIds) {
-    if (!sectionIds.length) return;
+  function addSection(label, sectionEntries) {
+    if (!sectionEntries.length) return;
     const lbl = document.createElement('div');
     lbl.className = 'sidebar-section-label';
     lbl.textContent = label;
     list.appendChild(lbl);
-    sectionIds.forEach(id => {
-      const chat = chats[id];
+    sectionEntries.forEach(entry => {
       const item = document.createElement('div');
-      item.className = 'chat-item' + (id === activeChatId ? ' active' : '');
-      item.dataset.id = id;
+      item.className = 'chat-item' + (entry.id === activeChatId ? ' active' : '');
+      item.dataset.id = entry.id;
       item.innerHTML = `
         <span class="chat-item-icon">💬</span>
-        <span class="chat-item-label">${escHtml(chat.title || 'Untitled')}</span>
+        <span class="chat-item-label">${escHtml(entry.title || 'Untitled')}</span>
         <button class="chat-item-del" title="Delete">✕</button>
       `;
       item.addEventListener('click', e => {
         if (e.target.classList.contains('chat-item-del')) {
-          deleteChat(id);
+          deleteChat(entry.id);
         } else {
-          switchChat(id);
+          switchChat(entry.id);
         }
       });
       list.appendChild(item);
     });
   }
 
-  addSection('Today', todayIds);
-  addSection('Earlier', olderIds);
+  addSection('Today', todayEntries);
+  addSection('Earlier', olderEntries);
 }
 
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-// creation time of a chat: stored `created`, else decode the timestamp prefix of its id
-function chatTime(id) {
-  const c = chats[id];
-  if (c && c.created) return c.created;
-  return parseInt(id.slice(0, 8), 36) || 0;
-}
-
-function switchChat(id) {
+async function switchChat(id) {
+  try {
+    if (!chats[id]) chats[id] = await apiGet(`/api/chats/${encodeURIComponent(id)}`);
+  } catch (e) {
+    return appendStatus('Could not open chat: ' + e.message, true);
+  }
   activeChatId = id;
   renderChatList();
   renderMessages();
 }
 
-function deleteChat(id) {
+async function deleteChat(id) {
+  try {
+    await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'DELETE');
+  } catch (e) {
+    return appendStatus('Could not delete chat: ' + e.message, true);
+  }
   delete chats[id];
-  saveChats();
+  chatIndex = chatIndex.filter(e => e.id !== id);
   if (activeChatId === id) {
     activeChatId = null;
     clearMessages();
@@ -857,9 +929,8 @@ function clearMessages() {
 function renderMessages() {
   const msgs = $('messages');
   msgs.innerHTML = '';
-  if (!activeChatId || !chats[activeChatId]) { clearMessages(); return; }
-  const chat = chats[activeChatId];
-  if (!chat.messages.length) { clearMessages(); return; }
+  const chat = activeChatId ? chats[activeChatId] : null;
+  if (!chat || !chat.messages.length) { clearMessages(); return; }
   chat.messages.forEach(m => {
     appendBubble(m.role, m.content, m.sources || []);
   });
@@ -936,39 +1007,15 @@ function extractUrl(text) {
 
 // ── URL fetch via proxy ───────────────────────────────────────────────────
 async function fetchUrl(url) {
-  // Route through the searxng proxy origin so CORS is not an issue
-  // We use a simple fetch-relay endpoint on the proxy
-  const relay = `${settings.searxngUrl.replace(/\/search.*$/, '')}/fetch?url=${encodeURIComponent(url)}`;
+  // Same origin only: the server turns the page into plain text.
   try {
-    const resp = await fetch(relay);
-    if (resp.ok) {
-      const text = await resp.text();
-      if (text && text.length > 100) return text;
-    }
-  } catch {}
-  // Fallback: try fetching directly (works if CORS is open)
-  try {
-    const resp = await fetch(url);
-    if (resp.ok) {
-      const html = await resp.text();
-      return stripHtml(html);
-    }
-  } catch {}
-  return null;
-}
-
-function stripHtml(html) {
-  // Remove scripts, styles, nav, footer
-  html = html.replace(/<script[\s\S]*?<\/script>/gi, '');
-  html = html.replace(/<style[\s\S]*?<\/style>/gi, '');
-  html = html.replace(/<nav[\s\S]*?<\/nav>/gi, '');
-  html = html.replace(/<footer[\s\S]*?<\/footer>/gi, '');
-  html = html.replace(/<header[\s\S]*?<\/header>/gi, '');
-  // Strip tags
-  const tmp = document.createElement('div');
-  tmp.innerHTML = html;
-  const text = (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
-  return text.slice(0, 6000);
+    const resp = await fetch(`/fetch?url=${encodeURIComponent(url)}`);
+    if (!resp.ok) return null;
+    const text = await resp.text();
+    return text && text.length > 100 ? text : null;
+  } catch {
+    return null;
+  }
 }
 
 function buildFetchCtx(url, content, query) {
@@ -977,7 +1024,7 @@ function buildFetchCtx(url, content, query) {
 
 // ── SearXNG ───────────────────────────────────────────────────────────────
 async function searxSearch(query) {
-  const url = `${settings.searxngUrl}/search?q=${encodeURIComponent(query)}&format=json`;
+  const url = `/search?q=${encodeURIComponent(query)}&format=json`;
   let resp;
   try {
     resp = await fetch(url);
@@ -1006,28 +1053,27 @@ function buildSearchCtx(query, results) {
 }
 
 // ── API calls ─────────────────────────────────────────────────────────────
+// All three go through this server. Keys and upstream URLs never reach here.
 async function callClaude(messages, onChunk) {
-  const body = { model: settings.model, max_tokens: 8192, messages, stream: true };
-  if (settings.systemPrompt) body.system = settings.systemPrompt;
-  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+  const body = { model: settings.chat.model, max_tokens: 8192, messages, stream: true };
+  if (settings.chat.systemPrompt) body.system = settings.chat.systemPrompt;
+  const resp = await fetch('/proxy/anthropic/v1/messages', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': settings.apiKey,
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
+    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
   });
-  if (!resp.ok) { const e = await resp.json().catch(()=>({})); throw new Error(e.error?.message || `HTTP ${resp.status}`); }
+  if (!resp.ok) {
+    const e = await resp.json().catch(() => ({}));
+    throw new Error(e.error?.message || e.error || `HTTP ${resp.status}`);
+  }
   await streamSSE(resp, onChunk, evt => evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' ? evt.delta.text : null);
 }
 
-async function callOpenAICompat(messages, onChunk, baseUrl) {
-  const sysMsg = settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : [];
+async function callOpenAICompat(messages, onChunk, endpoint) {
+  const sysMsg = settings.chat.systemPrompt ? [{ role: 'system', content: settings.chat.systemPrompt }] : [];
   const searchOn = $('search-toggle') && $('search-toggle').checked;
   const body = {
-    model: settings.model,
+    model: settings.chat.model,
     messages: [...sysMsg, ...messages],
     stream: true,
     max_tokens: searchOn ? 512 : 1024,
@@ -1035,9 +1081,11 @@ async function callOpenAICompat(messages, onChunk, baseUrl) {
     top_p: 0.8,
     chat_template_kwargs: { enable_thinking: false },
   };
-  const headers = { 'Content-Type': 'application/json' };
-  if (settings.apiKey) headers['Authorization'] = `Bearer ${settings.apiKey}`;
-  const resp = await fetch(`${baseUrl}/v1/chat/completions`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
+    body: JSON.stringify(body),
+  });
   if (!resp.ok) { const e = await resp.text(); throw new Error(`HTTP ${resp.status}: ${e.slice(0,200)}`); }
   await streamSSE(resp, onChunk, evt => evt.choices?.[0]?.delta?.content || null);
 }
@@ -1068,33 +1116,37 @@ async function send() {
   const text = input.value.trim();
   if (!text) return;
 
-  // validate
-  if (settings.provider === 'claude' && !settings.apiKey)
+  // validate before writing anything
+  const provider = settings.chat.provider;
+  if (!settings.chat.model)
+    return appendStatus('Set a model for this chat in Settings.', true);
+  if (provider === 'claude' && !settings.apiKeys.claude.set)
     return appendStatus('Add your Anthropic API key in Settings.', true);
-  if (settings.provider === 'openai' && !settings.apiKey)
+  if (provider === 'openai' && !settings.apiKeys.openai.set)
     return appendStatus('Add your OpenAI API key in Settings.', true);
-  if (settings.provider === 'lan' && !settings.baseUrl)
-    return appendStatus('Add your Base URL in Settings.', true);
+  if (provider === 'lan' && !settings.llmBaseUrl)
+    return appendStatus('Add your LLM server URL in Settings.', true);
 
   input.value = '';
   autoResize();
   isStreaming = true;
   $('send-btn').disabled = true;
 
-  // create or get chat
+  // create the chat on its first message
   if (!activeChatId) {
-    activeChatId = genId();
-    chats[activeChatId] = {
-      title: text.slice(0, 48) + (text.length > 48 ? '…' : ''),
-      created: Date.now(),
-      messages: [],
-    };
+    const id = genId();
+    const title = text.slice(0, 48) + (text.length > 48 ? '…' : '');
+    chats[id] = { id, title, createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    activeChatId = id;
+    chatIndex.unshift({ id, title, updatedAt: Date.now() });
     renderChatList();
   }
 
   const chat = chats[activeChatId];
   chat.messages.push({ role: 'user', content: text });
   appendBubble('user', text);
+  // Save now, so a crash mid-stream cannot lose the question.
+  await persistChat(chat).catch(e => console.warn('Could not save chat:', e));
 
   // search / fetch
   let sources = [];
@@ -1164,19 +1216,19 @@ async function send() {
       scrollBottom();
     };
 
-    if (settings.provider === 'claude') await callClaude(apiMsgs, onChunk);
-    else if (settings.provider === 'openai') await callOpenAICompat(apiMsgs, onChunk, 'https://api.openai.com');
-    else await callOpenAICompat(apiMsgs, onChunk, settings.baseUrl);
+    if (provider === 'claude') await callClaude(apiMsgs, onChunk);
+    else if (provider === 'openai') await callOpenAICompat(apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
+    else await callOpenAICompat(apiMsgs, onChunk, '/v1/chat/completions');
 
     hideTyping();
     chat.messages.push({ role: 'assistant', content: full, sources });
-    saveChats();
+    await persistChat(chat);
 
   } catch (err) {
     hideTyping();
     appendStatus('Error: ' + err.message, true);
     chat.messages.pop(); // remove failed user message
-    saveChats();
+    await persistChat(chat).catch(() => {});
   }
 
   isStreaming = false;
@@ -1186,15 +1238,29 @@ async function send() {
 
 // ── Settings modal ────────────────────────────────────────────────────────
 function openSettings() {
-  $('s-provider').value  = settings.provider;
-  $('s-model').value     = settings.model;
-  $('s-apikey').value    = settings.apiKey;
-  $('s-baseurl').value   = settings.baseUrl;
-  $('s-searxng').value   = settings.searxngUrl;
-  $('s-sysprompt').value = settings.systemPrompt;
+  $('s-llm').value            = settings.llmBaseUrl || '';
+  $('s-searxng').value        = settings.searxngUrl || '';
+  $('s-searxng-auto').checked = !!settings.autoStartSearxng;
+  $('s-lan').checked          = !!settings.lanAccess;
+  $('s-provider').value       = settings.chat.provider;
+  $('s-model').value          = settings.chat.model || '';
+  $('s-sysprompt').value      = settings.chat.systemPrompt || '';
+
+  // Keys are write-only from the page's point of view: the server reports
+  // set/unset, never the value.
+  $('s-key-claude').value = '';
+  $('s-key-openai').value = '';
+  pendingKeys = { claude: null, openai: null };
+  $('hint-key-claude').textContent = settings.apiKeys.claude.set
+    ? 'A key is saved. Type a new one to replace it.' : 'No key saved.';
+  $('hint-key-openai').textContent = settings.apiKeys.openai.set
+    ? 'A key is saved. Type a new one to replace it.' : 'No key saved.';
+  $('lan-hint').textContent = settings.lanUrl ? ` — other devices open ${settings.lanUrl}` : '';
+
   updateProviderFields();
   $('import-status').textContent = '';
   $('settings-overlay').classList.add('open');
+  refreshStatus(true);
 }
 
 function closeSettings() {
@@ -1202,24 +1268,76 @@ function closeSettings() {
 }
 
 function updateProviderFields() {
-  const v = $('s-provider').value;
-  $('s-apikey-field').style.display = v === 'lan' ? 'none' : 'flex';
-  $('s-baseurl-field').style.display = v === 'lan' ? 'flex' : 'none';
-  const hints = { claude: 'claude-sonnet-4-6', openai: 'gpt-4o', lan: '/full/path/to/model or model-name' };
-  $('s-model').placeholder = hints[v] || 'model name';
+  const hints = {
+    lan: 'full path or model name, e.g. mlx-community/Qwen3-8B-4bit',
+    claude: 'claude-sonnet-4-6',
+    openai: 'gpt-4o',
+  };
+  $('s-model').placeholder = hints[$('s-provider').value] || 'model name';
+}
+
+// One check per launch, and one whenever Settings is opened. No polling.
+async function refreshStatus(forSettings) {
+  let st = null;
+  try { st = await apiGet('/api/status'); } catch {}
+  const bar = $('service-status');
+  if (!st) {
+    bar.innerHTML = '';
+  } else {
+    bar.innerHTML = `
+      <span class="st ${st.llm ? 'on' : ''}" title="${escHtml(st.llmUrl || '')}">LLM</span>
+      <span class="st ${st.searxng ? 'on' : ''}" title="${escHtml(st.searxngUrl || '')}">Search</span>`;
+  }
+  if (forSettings) {
+    $('settings-status').textContent = st
+      ? `LLM ${st.llm ? 'reachable' : 'not reachable'} · Search ${st.searxng ? 'ready' : (st.searxngConfigured ? 'not running' : 'not configured')}`
+      : 'Could not read service status.';
+  }
 }
 
 $('s-provider').addEventListener('change', updateProviderFields);
 
-$('save-settings').addEventListener('click', () => {
-  settings.provider     = $('s-provider').value;
-  settings.model        = $('s-model').value.trim();
-  settings.apiKey       = $('s-apikey').value.trim();
-  settings.baseUrl      = $('s-baseurl').value.trim().replace(/\/$/, '');
-  settings.searxngUrl   = $('s-searxng').value.trim().replace(/\/$/, '');
-  settings.systemPrompt = $('s-sysprompt').value.trim();
-  saveSettings();
+for (const p of ['claude', 'openai']) {
+  $('clear-key-' + p).addEventListener('click', () => {
+    pendingKeys[p] = '';                    // applied on save
+    $('s-key-' + p).value = '';
+    $('hint-key-' + p).textContent = 'Will be removed when you save.';
+  });
+}
+
+$('save-settings').addEventListener('click', async () => {
+  const payload = {
+    llmBaseUrl: $('s-llm').value.trim(),
+    searxngUrl: $('s-searxng').value.trim(),
+    autoStartSearxng: $('s-searxng-auto').checked,
+    lanAccess: $('s-lan').checked,
+    chat: {
+      provider: $('s-provider').value,
+      model: $('s-model').value.trim(),
+      systemPrompt: $('s-sysprompt').value,
+    },
+  };
+
+  const keys = {};
+  for (const p of ['claude', 'openai']) {
+    const typed = $('s-key-' + p).value.trim();
+    if (typed) keys[p] = typed;
+    else if (pendingKeys[p] === '') keys[p] = null;   // explicit clear
+  }
+  if (Object.keys(keys).length) payload.apiKeys = keys;
+
+  try {
+    settings = await apiWrite('/api/settings', 'PUT', payload);
+  } catch (e) {
+    $('settings-status').textContent = 'Could not save: ' + e.message;
+    return;
+  }
+  const restart = settings.restartRequired;
+  delete settings.restartRequired;
+
   closeSettings();
+  refreshStatus(false);
+  if (restart) appendStatus('Restart lilchat to apply the network setting.', false);
 });
 
 $('settings-btn').addEventListener('click', openSettings);
@@ -1236,22 +1354,39 @@ function setImportStatus(text, isErr) {
   el.className = 'field-hint ' + (isErr ? 'err' : 'ok');
 }
 
-function exportChats() {
-  const payload = {
-    format: EXPORT_FORMAT,
-    version: 1,
-    exported_at: new Date().toISOString(),
-    chats,
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+async function exportChats() {
+  let payload;
+  try {
+    payload = await apiGet('/api/export');
+  } catch (e) {
+    return setImportStatus('Export failed: ' + e.message, true);
+  }
+  const count = Object.keys(payload.chats || {}).length;
+  const name = `lilchat-export-${new Date().toISOString().slice(0, 10)}.json`;
+  const text = JSON.stringify(payload, null, 2);
+
+  // Blob downloads are unreliable in WKWebView, so the desktop window saves
+  // through a real NSSavePanel. A plain browser still gets a download.
+  const native = window.pywebview && window.pywebview.api;
+  if (native && native.save_file) {
+    try {
+      const path = await native.save_file(name, text);
+      setImportStatus(path ? `Exported ${count} chat(s).` : 'Export cancelled.');
+      return;
+    } catch (e) {
+      console.warn('Native save failed, falling back to a download:', e);
+    }
+  }
+
+  const blob = new Blob([text], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `lilchat-export-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(a.href);
-  setImportStatus(`Exported ${Object.keys(chats).length} chat(s).`);
+  setImportStatus(`Exported ${count} chat(s).`);
 }
 
 // id whose base36 prefix encodes the creation time, so it sorts/groups like native chats
@@ -1334,24 +1469,12 @@ function parseImport(json) {
   throw new Error('Unrecognized file — expected a lilchat export or a Claude.ai conversations.json');
 }
 
-function mergeChats(incoming) {
-  // dedupe by sourceId (Claude uuid) or by identical id
-  const seenSource = new Set(Object.values(chats).map(c => c.sourceId).filter(Boolean));
-  let added = 0, dup = 0;
-  for (const [id, chat] of Object.entries(incoming)) {
-    if (!chat || !Array.isArray(chat.messages)) continue;
-    if (chats[id] || (chat.sourceId && seenSource.has(chat.sourceId))) { dup++; continue; }
-    if (!chat.created) chat.created = parseInt(id.slice(0, 8), 36) || Date.now();
-    chats[id] = chat;
-    if (chat.sourceId) seenSource.add(chat.sourceId);
-    added++;
-  }
-  return { added, dup };
-}
-
 async function importChatFiles(files) {
   let added = 0, dup = 0, skippedEmpty = 0;
   const labels = new Set();
+  const seenIds = new Set(chatIndex.map(c => c.id));
+  const seenSource = new Set(chatIndex.map(c => c.sourceId).filter(Boolean));
+
   for (const file of files) {
     let json;
     try { json = JSON.parse(await file.text()); }
@@ -1359,11 +1482,27 @@ async function importChatFiles(files) {
     let parsed;
     try { parsed = parseImport(json); }
     catch (e) { return setImportStatus(`${file.name}: ${e.message}`, true); }
-    const r = mergeChats(parsed.chats);
-    added += r.added; dup += r.dup; skippedEmpty += parsed.skippedEmpty;
     labels.add(parsed.label);
+    skippedEmpty += parsed.skippedEmpty;
+
+    for (const [id, chat] of Object.entries(parsed.chats)) {
+      if (!chat || !Array.isArray(chat.messages)) continue;
+      if (seenIds.has(id) || (chat.sourceId && seenSource.has(chat.sourceId))) { dup++; continue; }
+      if (!chat.created) chat.created = parseInt(id.slice(0, 8), 36) || Date.now();
+      chat.id = id;
+      try {
+        const res = await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'PUT', chat);
+        chatIndex.push(res.chat);
+      } catch (e) {
+        console.warn('Import failed for chat', id, e);
+        continue;
+      }
+      seenIds.add(id);
+      if (chat.sourceId) seenSource.add(chat.sourceId);
+      added++;
+    }
   }
-  saveChats();
+
   renderChatList();
   const bits = [`Imported ${added} chat(s) from ${[...labels].join(' + ')}.`];
   if (dup) bits.push(`${dup} duplicate(s) skipped.`);
@@ -1397,14 +1536,28 @@ $('user-input').addEventListener('keydown', e => {
 $('send-btn').addEventListener('click', send);
 
 // ── Init ──────────────────────────────────────────────────────────────────
-loadSettings();
-loadChats();
-renderChatList();
+async function init() {
+  try {
+    settings = await apiGet('/api/settings');
+    const idx = await apiGet('/api/chats');
+    chatIndex = idx.chats || [];
+  } catch (e) {
+    $('messages').innerHTML = `
+      <div id="empty-state">
+        <p>Can't reach the lilchat server.</p>
+        <p style="font-size:12px">${escHtml(e.message)}</p>
+      </div>`;
+    return;
+  }
 
-// open settings automatically if nothing is configured
-if (!settings.model) {
-  openSettings();
+  renderChatList();
+  refreshStatus(false);
+
+  // Nothing configured yet — show Settings instead of failing on first send.
+  if (!settings.chat.model) openSettings();
 }
+
+init();
 </script>
 </body>
 </html>
