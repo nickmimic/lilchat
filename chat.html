@@ -9,7 +9,6 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  --sidebar-w: 240px;
   --bg: #f0efed;
   --surface: #fafaf9;
   --surface2: #f4f3f1;
@@ -59,48 +58,7 @@ body {
   line-height: 1.6;
 }
 
-/* ── Sidebar ── */
-#sidebar {
-  width: var(--sidebar-w);
-  min-width: var(--sidebar-w);
-  background: var(--surface);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  transition: width 0.2s, min-width 0.2s;
-}
-
-#sidebar.collapsed {
-  width: 48px;
-  min-width: 48px;
-}
-
-#sidebar-top {
-  padding: 12px 10px 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-#sidebar-toggle {
-  width: 28px; height: 28px;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  font-size: 16px;
-  transition: background 0.12s;
-}
-#sidebar-toggle:hover { background: var(--surface2); }
-
+/* ── Chat list ── */
 #new-chat-btn {
   flex: 1;
   text-align: left;
@@ -117,9 +75,6 @@ body {
   transition: background 0.12s;
 }
 #new-chat-btn:hover { background: var(--surface2); }
-
-.sidebar-collapsed #new-chat-btn,
-#sidebar.collapsed #new-chat-btn { display: none; }
 
 #chat-list {
   flex: 1;
@@ -165,25 +120,6 @@ body {
   flex: 1;
 }
 
-#sidebar.collapsed .chat-item-label { display: none; }
-
-.chat-item-del {
-  width: 18px; height: 18px;
-  border-radius: 4px;
-  border: none;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  font-size: 12px;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.chat-item:hover .chat-item-del { display: flex; }
-.chat-item-del:hover { color: var(--danger); }
-#sidebar.collapsed .chat-item-del { display: none !important; }
-
 .sidebar-section-label {
   font-size: 11px;
   font-weight: 500;
@@ -191,33 +127,6 @@ body {
   padding: 8px 8px 4px;
   letter-spacing: 0.04em;
 }
-#sidebar.collapsed .sidebar-section-label { display: none; }
-
-#sidebar-bottom {
-  padding: 8px 6px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-#settings-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 8px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13px;
-  font-family: var(--font);
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s;
-}
-#settings-btn:hover { background: var(--surface2); color: var(--text); }
-#settings-btn svg { flex-shrink: 0; }
-#sidebar.collapsed #settings-btn span { display: none; }
 
 /* ── Main area ── */
 #main {
@@ -412,12 +321,12 @@ body {
   flex: 1;
   resize: none;
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   font-size: 15px;
   font-family: var(--font);
-  min-height: 44px;
-  max-height: 200px;
-  overflow-y: auto;
+  min-height: 0;
+  max-height: 50vh;          /* narrowed to the pane's height by autoResize() */
+  overflow-y: hidden;        /* only shows a scrollbar once the cap is reached */
   background: var(--bg);
   border: 1px solid var(--border-strong);
   color: var(--text);
@@ -588,47 +497,494 @@ body {
   cursor: pointer;
 }
 .check-row small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
-#service-status {
+#settings-status:empty { display: none; }
+
+/* ── Mode rail ───────────────────────────────────────────────────────── */
+#rail {
+  width: 78px;
+  min-width: 78px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
   display: flex;
-  gap: 12px;
-  padding: 2px 8px 8px;
-  font-size: 11px;
-  color: var(--text-3);
+  flex-direction: column;
+  align-items: stretch;
+  padding: 10px 7px;
+  gap: 6px;
+  overflow: hidden;
 }
-#service-status .st { display: flex; align-items: center; gap: 5px; }
-#service-status .st::before {
-  content: '';
+#rail-modes {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+#rail-modes::-webkit-scrollbar { width: 0; }
+
+.mode-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 2px 6px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  color: var(--text-2);
+  user-select: none;
+}
+.mode-tile:hover { background: var(--surface2); }
+.mode-tile.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.mode-tile.dragging { opacity: 0.35; }
+.mode-tile.drop-target { border-color: var(--accent); }
+.mode-emoji { font-size: 19px; line-height: 1.15; }
+.mode-name {
+  font-size: 10px;
+  line-height: 1.2;
+  max-width: 62px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#add-mode-btn {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 10px;
+  padding: 7px 0;
+  font-size: 11px;
+  font-family: var(--font);
+  cursor: pointer;
+}
+#add-mode-btn:hover { background: var(--surface2); color: var(--text); }
+
+/* Service chips: a coloured dot plus the thing it reports on. */
+#rail-status { display: flex; flex-direction: column; gap: 2px; }
+.st-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  text-align: left;
+}
+.st-chip:hover { background: var(--surface2); color: var(--text); }
+.st-chip .dot {
   width: 6px; height: 6px;
   border-radius: 50%;
   background: var(--border-strong);
+  flex-shrink: 0;
 }
-#service-status .st.on::before { background: #22c55e; }
-#sidebar.collapsed #service-status { display: none; }
-#settings-status:empty { display: none; }
+.st-chip.on { color: var(--text-2); }
+.st-chip.on .dot { background: #22c55e; }
+
+#rail-settings {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 10px;
+  padding: 9px 0;
+  font-size: 11px;
+  font-family: var(--font);
+  cursor: pointer;
+}
+#rail-settings .gear { font-size: 15px; line-height: 1; }
+#rail-settings:hover { background: var(--surface2); color: var(--text); }
+
+/* ── Chat panel ──────────────────────────────────────────────────────── */
+#chat-panel {
+  width: 236px;
+  min-width: 236px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: width 0.18s ease, min-width 0.18s ease;
+}
+#chat-panel.collapsed { width: 0; min-width: 0; border-right: none; }
+#panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 10px 9px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+#panel-mode-name {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#panel-edit {
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#panel-edit:hover { background: var(--surface2); color: var(--text); }
+#panel-toggle {
+  width: 22px; height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
+}
+#panel-toggle:hover { background: var(--surface2); color: var(--text); }
+
+#panel-actions {
+  display: flex;
+  gap: 6px;
+  margin: 8px 10px 4px;
+  flex: none;
+}
+#panel-actions #new-chat-btn { flex: 1; }
+#new-folder-btn {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-family: var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+#new-folder-btn:hover { background: var(--surface2); color: var(--text); }
+
+/* Folders */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  margin: 2px 4px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-2);
+  border: 1px solid transparent;
+}
+.folder-row:hover { background: var(--surface2); }
+.folder-row.drop-target { border-color: var(--accent); background: var(--accent-dim); }
+.folder-caret { width: 9px; font-size: 9px; color: var(--text-3); flex-shrink: 0; }
+.folder-name {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-count { font-size: 10px; color: var(--text-3); flex-shrink: 0; }
+.folder-act {
+  width: 17px; height: 17px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  border-radius: 4px;
+  font-size: 10px;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.folder-row:hover .folder-act { display: flex; }
+.folder-act:hover { color: var(--text); background: var(--surface); }
+.folder-act.del:hover { color: var(--danger); }
+.chat-item.in-folder { margin-left: 10px; }
+
+.show-more {
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-family: var(--font);
+  cursor: pointer;
+  text-align: left;
+}
+.show-more:hover { text-decoration: underline; }
+
+.panel-empty { padding: 14px 10px; font-size: 12px; color: var(--text-3); }
+
+.chat-item-act {
+  width: 18px; height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  border-radius: 4px;
+  font-size: 11px;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.chat-item:hover .chat-item-act { display: flex; }
+.chat-item-act:hover { color: var(--text); background: var(--surface); }
+.chat-item-act.del:hover { color: var(--danger); }
+
+.chat-rename {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font);
+  font-size: 13px;
+  padding: 1px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+/* ── Main header + model banner ──────────────────────────────────────── */
+#main { grid-template-rows: auto 1fr auto; }
+#main-head {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 9px 20px;
+  flex-shrink: 0;
+}
+#head-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+#head-mode { font-size: 13px; font-weight: 600; white-space: nowrap; }
+#head-model {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 5px;
+  margin-left: -4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-family: var(--font);
+  cursor: pointer;
+  min-width: 0;
+}
+#head-model:hover { background: var(--surface2); color: var(--text-2); }
+#model-banner {
+  display: none;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface2);
+  font-size: 12px;
+  color: var(--text-2);
+  align-items: center;
+  gap: 10px;
+}
+#model-banner.show { display: flex; }
+#model-banner .small-btn { margin-left: auto; flex-shrink: 0; }
+
+/* ── Search state + results ──────────────────────────────────────────── */
+#mode-search-hint { font-size: 11px; color: var(--text-3); }
+#mode-search-hint.on { color: var(--accent); }
+#search-status.busy { color: var(--accent); }
+#search-status.warn { color: var(--danger); }
+#search-status { margin-left: auto; }
+
+.msg-row.searchnote { justify-content: flex-start; padding: 0 20px; }
+.search-note {
+  max-width: min(680px, 82%);
+  border-left: 2px solid var(--border-strong);
+  padding: 2px 0 3px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.search-note-head { font-size: 11px; color: var(--text-3); margin-bottom: 2px; }
+.search-note-warn { font-size: 11px; color: var(--danger); margin-bottom: 2px; }
+.search-hit {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 11.5px;
+  color: var(--text-2);
+  text-decoration: none;
+  min-width: 0;
+}
+.search-hit:hover .hit-title { color: var(--accent); text-decoration: underline; }
+.hit-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.hit-domain { color: var(--text-3); font-size: 10.5px; flex-shrink: 0; }
+
+/* ── Mode editor ─────────────────────────────────────────────────────── */
+#editor-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  z-index: 120;
+  overflow-y: auto;
+}
+#editor-overlay.open { display: block; }
+#editor { max-width: 720px; margin: 0 auto; padding: 0 24px 80px; }
+.editor-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.editor-title { flex: 1; font-size: 15px; font-weight: 600; }
+.editor-actions { display: flex; gap: 4px; align-items: center; }
+.primary-btn {
+  padding: 8px 18px;
+  border-radius: 8px;
+  border: none;
+  background: var(--user-bg);
+  color: var(--user-text);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: var(--font);
+  cursor: pointer;
+}
+.primary-btn:hover { opacity: 0.85; }
+.link-btn {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-family: var(--font);
+  cursor: pointer;
+}
+.link-btn:hover { background: var(--surface2); color: var(--text); }
+.editor-body { padding-top: 22px; display: flex; flex-direction: column; gap: 18px; }
+.field-row { display: flex; gap: 14px; align-items: flex-start; }
+.field-row .field { flex: 1; }
+.field-row .field.narrow { flex: 0 0 124px; }
+.field-row .field.tiny { flex: 0 0 78px; }
+#e-prompt { min-height: 260px; max-height: none; }
+#e-icon { text-align: center; font-size: 17px; }
+.model-row { display: flex; gap: 6px; }
+.model-row select { flex: 1; min-width: 0; }
+.hint-warn { color: #d97706; }
+.field-hint.ok { color: #16a34a; }
+.field-hint.err { color: var(--danger); }
+.editor-danger { border-top: 1px solid var(--border); padding-top: 16px; }
+.danger-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--danger);
+  background: transparent;
+  color: var(--danger);
+  font-size: 13px;
+  font-family: var(--font);
+  cursor: pointer;
+}
+.danger-btn:hover { background: var(--danger-bg); }
+
+/* ── Small dialog ────────────────────────────────────────────────────── */
+#dialog-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 200;
+  align-items: center;
+  justify-content: center;
+}
+#dialog-overlay.open { display: flex; }
+#dialog {
+  width: min(430px, calc(100vw - 40px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dialog-title { font-size: 15px; font-weight: 600; }
+.dialog-body {
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dialog-body p { margin: 0; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
 </style>
 </head>
 <body>
 
-<!-- ── Sidebar ── -->
-<div id="sidebar">
-  <div id="sidebar-top">
-    <button id="sidebar-toggle" title="Toggle sidebar">☰</button>
+<!-- ── Mode rail ── -->
+<div id="rail">
+  <div id="rail-modes"></div>
+  <button id="add-mode-btn" title="New mode">+ Add</button>
+  <div id="rail-status"></div>
+  <button id="rail-settings" title="Settings"><span class="gear">⚙</span>Settings</button>
+</div>
+
+<!-- ── Chat list for the active mode ── -->
+<div id="chat-panel">
+  <div id="panel-head">
+    <span id="panel-mode-name"></span>
+    <button id="panel-edit" title="Edit this mode">Edit</button>
+    <button id="panel-toggle" title="Hide chat list">⟨</button>
+  </div>
+  <div id="panel-actions">
     <button id="new-chat-btn">+ New chat</button>
+    <button id="new-folder-btn" title="Group chats into a folder">+ Folder</button>
   </div>
   <div id="chat-list"></div>
-  <div id="sidebar-bottom">
-    <div id="service-status"></div>
-    <button id="settings-btn">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-      <span>Settings</span>
-    </button>
-  </div>
 </div>
 
 <!-- ── Main ── -->
 <div id="main">
+  <div id="main-head">
+    <div id="head-line">
+      <span id="head-mode"></span>
+      <button id="head-model" title="Edit this mode"></button>
+    </div>
+    <div id="model-banner">
+      <span>Set a model for this mode.</span>
+      <button class="small-btn" id="banner-edit">Open editor</button>
+    </div>
+  </div>
+
   <div id="messages">
     <div id="empty-state">
       <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -640,9 +996,7 @@ body {
 
   <div id="input-area">
     <div id="search-row">
-      <label class="toggle-label">
-        <input type="checkbox" id="search-toggle"> Web search
-      </label>
+      <span id="mode-search-hint"></span>
       <div id="search-status"></div>
     </div>
     <div class="input-row">
@@ -652,7 +1006,79 @@ body {
   </div>
 </div>
 
-<!-- ── Settings modal ── -->
+<!-- ── Mode editor ── -->
+<div id="editor-overlay">
+  <div id="editor">
+    <div class="editor-top">
+      <button class="link-btn" id="editor-back">‹ Back</button>
+      <span class="editor-title" id="editor-title">Edit mode</span>
+      <div class="editor-actions">
+        <button class="link-btn" id="editor-cancel">Cancel</button>
+        <button class="primary-btn" id="editor-save">Save</button>
+      </div>
+    </div>
+
+    <div class="editor-body">
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label">Name</label>
+          <input type="text" id="e-name" maxlength="60" placeholder="Casual">
+        </div>
+        <div class="field tiny">
+          <label class="field-label">Icon</label>
+          <input type="text" id="e-icon" maxlength="4" placeholder="💬">
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label">Provider</label>
+          <select id="e-provider">
+            <option value="lan">Local / LAN model</option>
+            <option value="claude">Claude (Anthropic)</option>
+            <option value="openai">OpenAI</option>
+          </select>
+        </div>
+        <div class="field narrow">
+          <label class="field-label">Max tokens</label>
+          <input type="number" id="e-maxtokens" min="64" max="32768" step="64">
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Model</label>
+        <div class="model-row">
+          <select id="e-model-select"></select>
+          <button class="small-btn" id="e-model-manual" type="button">Type manually</button>
+        </div>
+        <input type="text" id="e-model-text" placeholder="model id or path" hidden>
+        <span class="field-hint" id="e-model-hint"></span>
+      </div>
+
+      <div class="field-row">
+        <label class="check-row">
+          <input type="checkbox" id="e-search">
+          <span>Search the web for every message</span>
+        </label>
+        <label class="check-row" id="e-thinking-row">
+          <input type="checkbox" id="e-thinking">
+          <span>Thinking</span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label class="field-label">System prompt</label>
+        <textarea id="e-prompt" placeholder="e.g., Keep answers brief"></textarea>
+      </div>
+
+      <div class="editor-danger" id="editor-danger">
+        <button class="danger-btn" id="editor-delete">Delete this mode…</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Settings ── -->
 <div id="settings-overlay">
   <div id="settings-modal">
     <div class="modal-header">
@@ -691,30 +1117,6 @@ body {
     </div>
 
     <div class="field-group">
-      <div class="modal-section-title">Chat</div>
-
-      <div class="field">
-        <label class="field-label">Provider</label>
-        <select id="s-provider">
-          <option value="lan">Local / LAN model</option>
-          <option value="claude">Claude (Anthropic)</option>
-          <option value="openai">OpenAI</option>
-        </select>
-      </div>
-
-      <div class="field">
-        <label class="field-label">Model</label>
-        <input type="text" id="s-model" placeholder="model name">
-        <span class="field-hint">Whatever your server expects — a model name, or the full path for mlx.</span>
-      </div>
-
-      <div class="field">
-        <label class="field-label">System prompt</label>
-        <textarea id="s-sysprompt" placeholder="Optional. Sent as the first message."></textarea>
-      </div>
-    </div>
-
-    <div class="field-group">
       <div class="modal-section-title">Search</div>
       <div class="field">
         <label class="field-label">SearXNG URL</label>
@@ -724,6 +1126,43 @@ body {
         <input type="checkbox" id="s-searxng-auto">
         <span>Start SearXNG with lilchat when it isn't already running</span>
       </label>
+      <div class="field">
+        <label class="field-label">Region / language</label>
+        <select id="s-region">
+          <option value="auto">Auto (engine default)</option>
+          <option value="en-US">en-US — English (US)</option>
+          <option value="en-GB">en-GB — English (UK)</option>
+          <option value="en-CA">en-CA — English (Canada)</option>
+          <option value="en-AU">en-AU — English (Australia)</option>
+          <option value="de-DE">de-DE — German</option>
+          <option value="fr-FR">fr-FR — French</option>
+          <option value="es-ES">es-ES — Spanish</option>
+          <option value="ja-JP">ja-JP — Japanese</option>
+        </select>
+        <span class="field-hint">Sent with every search, so results match your language and country.</span>
+      </div>
+      <div class="field">
+        <label class="field-label">Search API (optional)</label>
+        <select id="s-search-provider">
+          <option value="none">None — use SearXNG</option>
+          <option value="brave">Brave Search API</option>
+          <option value="tavily">Tavily</option>
+          <option value="serper">Serper</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Search API key</label>
+        <div class="key-row">
+          <input type="password" id="s-key-search" placeholder="key" autocomplete="off">
+          <button class="small-btn" id="clear-key-search" type="button">Clear</button>
+        </div>
+        <span class="field-hint" id="hint-key-search"></span>
+        <span class="field-hint">With a key set, queries go to that provider first; SearXNG is the fallback if it fails or finds nothing.</span>
+      </div>
+      <div class="btn-row">
+        <button class="small-btn" id="test-search">Test search</button>
+        <span class="field-hint" id="search-test-status"></span>
+      </div>
     </div>
 
     <div class="field-group">
@@ -742,8 +1181,8 @@ body {
         <input type="file" id="import-file" accept=".json,application/json" multiple hidden>
       </div>
       <span class="field-hint">
-        Import accepts a lilchat export or a Claude.ai data export (<code>conversations.json</code>).
-        Existing chats are kept; duplicates are skipped.
+        Import accepts a lilchat export or a Claude.ai data export (<code>conversations.json</code>),
+        and files everything into the mode you pick. Existing chats are kept; duplicates are skipped.
       </span>
       <div class="field-hint" id="import-status"></div>
     </div>
@@ -752,12 +1191,19 @@ body {
   </div>
 </div>
 
+<!-- ── Confirmation / choice dialog ── -->
+<div id="dialog-overlay">
+  <div id="dialog">
+    <div class="dialog-title" id="dialog-title"></div>
+    <div class="dialog-body" id="dialog-body"></div>
+    <div class="dialog-actions" id="dialog-actions"></div>
+  </div>
+</div>
+
 <script>
 // ── Server API ────────────────────────────────────────────────────────────
-// Everything persistent lives in ~/Library/Application Support/lilchat and is
-// reached through /api/*. The page never holds API keys: the server adds them
-// to upstream requests. A custom header on writes means a foreign web page
-// cannot drive this API without a CORS preflight we never answer.
+// Persistent state lives in ~/Library/Application Support/lilchat. The page
+// never holds API keys and never talks to a provider directly.
 async function apiGet(path) {
   const r = await fetch(path, { headers: { 'Accept': 'application/json' } });
   if (!r.ok) {
@@ -782,13 +1228,33 @@ async function apiWrite(path, method, body) {
 const $ = id => document.getElementById(id);
 const genId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+function escHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function domainOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); }
+  catch { return String(url || ''); }
+}
+
 // ── State ─────────────────────────────────────────────────────────────────
-let settings = null;      // from /api/settings; apiKeys arrive as { set: bool }
-let chatIndex = [];       // [{id, title, updatedAt, sourceId?}] — the light list
-const chats = {};         // full chat bodies, loaded when a chat is opened
+let settings = null;
+let modes = [];
+let chatIndex = [];                // [{id, modeId, title, updatedAt, sourceId?}]
+const chats = {};                  // full chat bodies, loaded on demand
+let activeModeId = null;
 let activeChatId = null;
 let isStreaming = false;
-let pendingKeys = { claude: null, openai: null };  // null=unchanged, ''=clear, text=new
+let panelCollapsed = false;
+let pendingKeys = { claude: null, openai: null };   // null=unchanged, ''=clear, text=new
+let editorDraft = null;
+let editorIsNew = false;
+let modelRequest = 0;
+let dialogCancel = null;
+let statusTimer = null;
+
+const activeMode = () => modes.find(m => m.id === activeModeId) || modes[0];
+const modeById = id => modes.find(m => m.id === id) || null;
 
 async function persistChat(chat) {
   const res = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}`, 'PUT', chat);
@@ -798,92 +1264,426 @@ async function persistChat(chat) {
   return res.chat;
 }
 
-function scrollBottom() {
-  const m = $('messages');
-  m.scrollTo({ top: m.scrollHeight, behavior: 'smooth' });
+// ── Mode rail ─────────────────────────────────────────────────────────────
+function renderRail() {
+  const box = $('rail-modes');
+  box.innerHTML = '';
+  modes.forEach(m => {
+    const tile = document.createElement('div');
+    tile.className = 'mode-tile' + (m.id === activeModeId ? ' active' : '');
+    tile.dataset.id = m.id;
+    tile.draggable = true;
+    tile.title = `${m.name} — ${m.provider}${m.model ? ' · ' + m.model : ''}`;
+    tile.innerHTML = `
+      <span class="mode-emoji">${escHtml(m.icon || '💬')}</span>
+      <span class="mode-name">${escHtml(m.name)}</span>`;
+
+    tile.addEventListener('click', () => {
+      if (m.id === activeModeId) setPanelCollapsed(!panelCollapsed);
+      else selectMode(m.id);
+    });
+
+    tile.addEventListener('dragstart', e => {
+      e.dataTransfer.setData('text/plain', m.id);
+      e.dataTransfer.effectAllowed = 'move';
+      tile.classList.add('dragging');
+    });
+    tile.addEventListener('dragend', () => tile.classList.remove('dragging'));
+    tile.addEventListener('dragover', e => { e.preventDefault(); tile.classList.add('drop-target'); });
+    tile.addEventListener('dragleave', () => tile.classList.remove('drop-target'));
+    tile.addEventListener('drop', e => {
+      e.preventDefault();
+      tile.classList.remove('drop-target');
+      const from = e.dataTransfer.getData('text/plain');
+      if (from && from !== m.id) reorderMode(from, m.id);
+    });
+    box.appendChild(tile);
+  });
 }
 
-function setSearchStatus(text) {
-  const el = $('search-status');
-  if (!text) { el.innerHTML = ''; el.className = ''; return; }
-  el.innerHTML = `<span class="sdot"></span>${text}`;
-  el.className = 'active';
+async function reorderMode(fromId, toId) {
+  const from = modes.findIndex(m => m.id === fromId);
+  const to = modes.findIndex(m => m.id === toId);
+  if (from < 0 || to < 0) return;
+  const [moved] = modes.splice(from, 1);
+  modes.splice(to, 0, moved);
+  modes.forEach((m, i) => { m.order = i; });
+  renderRail();
+  try {
+    modes = (await apiWrite('/api/modes', 'PUT', { modes })).modes;
+  } catch (e) {
+    appendStatus('Could not reorder modes: ' + e.message, true);
+    modes = (await apiGet('/api/modes')).modes;
+  }
+  renderRail();
 }
 
-// ── Markdown renderer ─────────────────────────────────────────────────────
-function md(text) {
-  let h = text
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c.trimEnd()}</code></pre>`)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/^### (.+)$/gm,'<h3>$1</h3>')
-    .replace(/^## (.+)$/gm,'<h2>$1</h2>')
-    .replace(/^# (.+)$/gm,'<h1>$1</h1>')
-    .replace(/\*\*\*(.+?)\*\*\*/g,'<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g,'<em>$1</em>')
-    .replace(/^&gt; (.+)$/gm,'<blockquote>$1</blockquote>')
-    .replace(/^[\-\*] (.+)$/gm,'<li>$1</li>')
-    .replace(/^\d+\. (.+)$/gm,'<li>$1</li>')
-    .replace(/^---+$/gm,'<hr>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/\n\n/g,'</p><p>')
-    .replace(/\n/g,'<br>');
-  h = h.replace(/(<li>[\s\S]*?<\/li>)+/g, m => `<ul>${m}</ul>`);
-  if (!h.startsWith('<')) h = `<p>${h}</p>`;
-  return h;
+function selectMode(id) {
+  activeModeId = id;
+  activeChatId = null;
+  renderRail();
+  renderChatList();
+  renderMessages();
+  updateHeader();
+  updateComposerHint();
+  setPanelCollapsed(false);
 }
 
-// ── Chat list sidebar ─────────────────────────────────────────────────────
+function setPanelCollapsed(v) {
+  panelCollapsed = v;
+  $('chat-panel').classList.toggle('collapsed', v);
+  $('panel-toggle').textContent = v ? '⟩' : '⟨';
+  saveUi();
+}
+
+async function saveUi() {
+  if (settings) {
+    settings.ui.lastMode = activeModeId;
+    settings.ui.chatPanelCollapsed = panelCollapsed;
+  }
+  try {
+    await apiWrite('/api/settings', 'PUT', {
+      ui: { lastMode: activeModeId, chatPanelCollapsed: panelCollapsed },
+    });
+  } catch { /* cosmetic; never block the UI on it */ }
+}
+
+function updateHeader() {
+  const m = activeMode();
+  if (!m) return;
+  $('panel-mode-name').textContent = `${m.icon || ''} ${m.name}`.trim();
+  $('head-mode').textContent = `${m.icon || ''} ${m.name}`.trim();
+  const providerName = { lan: 'Local', claude: 'Claude', openai: 'OpenAI' }[m.provider] || m.provider;
+  $('head-model').textContent = m.model ? `${providerName} · ${m.model}` : providerName;
+  $('model-banner').classList.toggle('show', !m.model);
+}
+
+function updateComposerHint() {
+  const m = activeMode();
+  const hint = $('mode-search-hint');
+  hint.textContent = m && m.search ? '🔎 Search on' : '';
+  hint.className = m && m.search ? 'on' : '';
+}
+
+// ── Chat list for the active mode ─────────────────────────────────────────
+// Folders hold chats explicitly; everything else keeps the date grouping.
+// Only the 20 most recent loose chats are drawn until "Show more" is used,
+// so a long history never turns into a thousand DOM nodes.
+const LIST_LIMIT = 20;
+const expandedLists = new Set();      // mode ids where "Show more" was pressed
+
 function renderChatList() {
   const list = $('chat-list');
   list.innerHTML = '';
+  const mode = activeMode();
+  if (!mode) return;
 
-  const entries = [...chatIndex].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (entries.length === 0) return;
+  const entries = chatIndex
+    .filter(e => e.modeId === mode.id)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const folders = mode.folders || [];
 
-  const todayEntries = [], olderEntries = [];
-  const dayMs = 86400000;
-  const now = Date.now();
-  entries.forEach(e => {
-    (now - (e.updatedAt || 0) < dayMs ? todayEntries : olderEntries).push(e);
-  });
-
-  function addSection(label, sectionEntries) {
-    if (!sectionEntries.length) return;
-    const lbl = document.createElement('div');
-    lbl.className = 'sidebar-section-label';
-    lbl.textContent = label;
-    list.appendChild(lbl);
-    sectionEntries.forEach(entry => {
-      const item = document.createElement('div');
-      item.className = 'chat-item' + (entry.id === activeChatId ? ' active' : '');
-      item.dataset.id = entry.id;
-      item.innerHTML = `
-        <span class="chat-item-icon">💬</span>
-        <span class="chat-item-label">${escHtml(entry.title || 'Untitled')}</span>
-        <button class="chat-item-del" title="Delete">✕</button>
-      `;
-      item.addEventListener('click', e => {
-        if (e.target.classList.contains('chat-item-del')) {
-          deleteChat(entry.id);
-        } else {
-          switchChat(entry.id);
-        }
-      });
-      list.appendChild(item);
-    });
+  if (!entries.length && !folders.length) {
+    list.innerHTML = '<div class="panel-empty">No chats yet.</div>';
+    return;
   }
 
-  addSection('Today', todayEntries);
-  addSection('Earlier', olderEntries);
+  const folderIds = new Set(folders.map(f => f.id));
+  const byFolder = new Map(folders.map(f => [f.id, []]));
+  const loose = [];
+  entries.forEach(entry => {
+    if (entry.folderId && folderIds.has(entry.folderId)) byFolder.get(entry.folderId).push(entry);
+    else loose.push(entry);
+  });
+
+  folders.forEach(f => {
+    const items = byFolder.get(f.id);
+    list.appendChild(folderRow(f, items));
+    if (f.open) items.forEach(entry => list.appendChild(chatRow(entry, true)));
+  });
+
+  const expanded = expandedLists.has(mode.id);
+  const shown = expanded ? loose : loose.slice(0, LIST_LIMIT);
+
+  const dayMs = 86400000;
+  const now = Date.now();
+  const today = shown.filter(e => now - (e.updatedAt || 0) < dayMs);
+  const older = shown.filter(e => now - (e.updatedAt || 0) >= dayMs);
+
+  sectionLabel(list, today.length ? 'Today' : '');
+  today.forEach(entry => list.appendChild(chatRow(entry, false)));
+  sectionLabel(list, older.length ? 'Earlier' : '');
+  older.forEach(entry => list.appendChild(chatRow(entry, false)));
+
+  if (!expanded && loose.length > LIST_LIMIT) {
+    const more = document.createElement('button');
+    more.className = 'show-more';
+    more.textContent = `Show ${loose.length - LIST_LIMIT} more`;
+    more.addEventListener('click', () => {
+      expandedLists.add(mode.id);
+      renderChatList();
+    });
+    list.appendChild(more);
+  }
+
+  if (!folders.length && !loose.length) {
+    list.innerHTML = '<div class="panel-empty">No chats yet.</div>';
+  }
 }
 
-function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function sectionLabel(list, text) {
+  if (!text) return;
+  const head = document.createElement('div');
+  head.className = 'sidebar-section-label';
+  head.textContent = text;
+  list.appendChild(head);
 }
 
-async function switchChat(id) {
+function folderRow(folder, items) {
+  const row = document.createElement('div');
+  row.className = 'folder-row';
+  row.dataset.folder = folder.id;
+  row.innerHTML = `
+    <span class="folder-caret">${folder.open ? '▾' : '▸'}</span>
+    <span class="folder-name">${escHtml(folder.name)}</span>
+    <span class="folder-count">${items.length}</span>
+    <button class="folder-act" data-fact="rename" title="Rename folder">✎</button>
+    <button class="folder-act del" data-fact="delete" title="Delete folder">✕</button>`;
+
+  row.addEventListener('click', e => {
+    const act = e.target.closest('.folder-act');
+    if (act) {
+      e.stopPropagation();
+      if (act.dataset.fact === 'rename') renameFolder(folder.id);
+      else deleteFolder(folder.id);
+      return;
+    }
+    toggleFolder(folder.id);
+  });
+
+  row.addEventListener('dragover', e => {
+    if (![...e.dataTransfer.types].includes('text/lilchat-chat')) return;
+    e.preventDefault();
+    row.classList.add('drop-target');
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+  row.addEventListener('drop', e => {
+    e.preventDefault();
+    row.classList.remove('drop-target');
+    const cid = e.dataTransfer.getData('text/lilchat-chat');
+    if (cid) moveChatToFolder(cid, folder.id);
+  });
+  return row;
+}
+
+function chatRow(entry, inFolder) {
+  const item = document.createElement('div');
+  item.className = 'chat-item' + (entry.id === activeChatId ? ' active' : '')
+                 + (inFolder ? ' in-folder' : '');
+  item.dataset.id = entry.id;
+  item.draggable = true;
+  item.innerHTML = `
+    <span class="chat-item-icon">💬</span>
+    <span class="chat-item-label">${escHtml(entry.title || 'Untitled')}</span>
+    <button class="chat-item-act" data-act="rename" title="Rename">✎</button>
+    <button class="chat-item-act" data-act="move" title="Move to folder">📁</button>
+    <button class="chat-item-act del" data-act="delete" title="Delete">✕</button>`;
+
+  item.addEventListener('click', e => {
+    const act = e.target.closest('.chat-item-act');
+    if (act) {
+      e.stopPropagation();
+      if (act.dataset.act === 'rename') startRename(entry.id);
+      else if (act.dataset.act === 'move') moveChatDialog(entry.id);
+      else deleteChat(entry.id);
+      return;
+    }
+    openChat(entry.id);
+  });
+
+  item.addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/lilchat-chat', entry.id);
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  return item;
+}
+
+// ── Folders ───────────────────────────────────────────────────────────────
+async function saveModeFolders(folders) {
+  const mode = activeMode();
+  if (!mode) return;
+  const list = modes.map(m => (m.id === mode.id ? { ...m, folders } : m));
+  try {
+    modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
+  } catch (e) {
+    return appendStatus('Could not save folders: ' + e.message, true);
+  }
+  renderChatList();
+}
+
+async function toggleFolder(folderId) {
+  const mode = activeMode();
+  const folder = (mode.folders || []).find(f => f.id === folderId);
+  if (!folder) return;
+  folder.open = !folder.open;
+  renderChatList();
+  saveModeFolders(mode.folders);
+}
+
+async function newFolder() {
+  const mode = activeMode();
+  if (!mode) return;
+  if ((mode.folders || []).length >= 30) {
+    return appendStatus('That is enough folders for one mode.', false);
+  }
+  const res = await askDialog({
+    title: 'New folder',
+    bodyHTML: `<div class="field">
+        <label class="field-label">Name</label>
+        <input id="dlg-folder-name" maxlength="60" placeholder="Work">
+      </div>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Create', value: 'create', primary: true },
+    ],
+  });
+  if (!res || res.action !== 'create') return;
+  const name = (res.form['dlg-folder-name'] || '').trim();
+  if (!name) return;
+  await saveModeFolders([...(mode.folders || []),
+    { id: 'f' + genId(), name: name.slice(0, 60), open: true }]);
+}
+
+async function renameFolder(folderId) {
+  const mode = activeMode();
+  const folder = (mode.folders || []).find(f => f.id === folderId);
+  if (!folder) return;
+  const res = await askDialog({
+    title: 'Rename folder',
+    bodyHTML: `<div class="field">
+        <label class="field-label">Name</label>
+        <input id="dlg-folder-name" maxlength="60" value="${escHtml(folder.name)}">
+      </div>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Save', value: 'save', primary: true },
+    ],
+  });
+  if (!res || res.action !== 'save') return;
+  const name = (res.form['dlg-folder-name'] || '').trim();
+  if (!name || name === folder.name) return;
+  await saveModeFolders(mode.folders.map(f =>
+    (f.id === folderId ? { ...f, name: name.slice(0, 60) } : f)));
+}
+
+async function deleteFolder(folderId) {
+  const mode = activeMode();
+  const folder = (mode.folders || []).find(f => f.id === folderId);
+  if (!folder) return;
+  const count = chatIndex.filter(c => c.modeId === mode.id && c.folderId === folderId).length;
+
+  const res = await askDialog({
+    title: `Delete “${folder.name}”?`,
+    bodyHTML: `<p>${count
+      ? `${count} chat${count === 1 ? ' goes' : 's go'} back to the main list.`
+      : 'This folder is empty.'} No chats are deleted.</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Delete folder', value: 'delete', danger: true },
+    ],
+  });
+  if (!res || res.action !== 'delete') return;
+
+  try {
+    await apiWrite(`/api/folders/${encodeURIComponent(mode.id)}/${encodeURIComponent(folderId)}`, 'DELETE');
+  } catch (e) {
+    return appendStatus('Could not delete folder: ' + e.message, true);
+  }
+  modes = (await apiGet('/api/modes')).modes;
+  chatIndex = (await apiGet('/api/chats')).chats;
+  renderChatList();
+}
+
+async function moveChatToFolder(chatId, folderId) {
+  try {
+    const chat = chats[chatId] || await apiGet(`/api/chats/${encodeURIComponent(chatId)}`);
+    chats[chatId] = chat;
+    if (folderId) chat.folderId = folderId;
+    else delete chat.folderId;
+    await persistChat(chat);
+  } catch (e) {
+    return appendStatus('Could not move chat: ' + e.message, true);
+  }
+  renderChatList();
+}
+
+async function moveChatDialog(chatId) {
+  const mode = activeMode();
+  const folders = mode.folders || [];
+  if (!folders.length) {
+    return askDialog({
+      title: 'No folders yet',
+      bodyHTML: '<p>Create a folder first, then drag chats into it or use Move to…</p>',
+      actions: [{ label: 'OK', value: null, primary: true }],
+    });
+  }
+  const entry = chatIndex.find(e => e.id === chatId);
+  const current = entry && entry.folderId ? entry.folderId : '';
+
+  const res = await askDialog({
+    title: 'Move chat to',
+    bodyHTML: `<div class="field">
+        <select id="dlg-move">
+          <option value="">Main list (no folder)</option>
+          ${folders.map(f => `<option value="${escHtml(f.id)}"${f.id === current ? ' selected' : ''}>${escHtml(f.name)}</option>`).join('')}
+        </select>
+      </div>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Move', value: 'move', primary: true },
+    ],
+  });
+  if (!res || res.action !== 'move') return;
+  await moveChatToFolder(chatId, res.form['dlg-move'] || '');
+}
+
+function startRename(id) {
+  const item = document.querySelector(`.chat-item[data-id="${id}"]`);
+  if (!item || item.querySelector('.chat-rename')) return;
+  const label = item.querySelector('.chat-item-label');
+  if (!label) return;
+
+  const input = document.createElement('input');
+  input.className = 'chat-rename';
+  input.value = label.textContent;
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+
+  const finish = async save => {
+    if (!input.isConnected) return;
+    const value = input.value.trim();
+    input.replaceWith(label);
+    if (!save || !value || value === label.textContent) return;
+    try {
+      const chat = chats[id] || await apiGet(`/api/chats/${encodeURIComponent(id)}`);
+      chat.title = value;
+      await persistChat(chat);
+      label.textContent = value;
+      renderChatList();
+    } catch (e) {
+      appendStatus('Rename failed: ' + e.message, true);
+    }
+  };
+
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+async function openChat(id) {
   try {
     if (!chats[id]) chats[id] = await apiGet(`/api/chats/${encodeURIComponent(id)}`);
   } catch (e) {
@@ -917,13 +1717,25 @@ function newChat() {
 }
 
 function clearMessages() {
+  const m = activeMode();
   $('messages').innerHTML = `
     <div id="empty-state">
       <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
       </svg>
-      <p>New chat. Start typing below.</p>
+      <p>New chat${m ? ' in ' + escHtml(m.name) : ''}. Start typing below.</p>
     </div>`;
+}
+
+// ── Messages ──────────────────────────────────────────────────────────────
+function scrollBottom() {
+  const m = $('messages');
+  m.scrollTo({ top: m.scrollHeight, behavior: 'smooth' });
+}
+
+function removeEmpty() {
+  const e = $('empty-state');
+  if (e) e.remove();
 }
 
 function renderMessages() {
@@ -931,16 +1743,12 @@ function renderMessages() {
   msgs.innerHTML = '';
   const chat = activeChatId ? chats[activeChatId] : null;
   if (!chat || !chat.messages.length) { clearMessages(); return; }
+
   chat.messages.forEach(m => {
     appendBubble(m.role, m.content, m.sources || []);
+    if (m.search) appendSearchNote(m.search.query, m.search.results || [], m.search);
   });
   scrollBottom();
-}
-
-// ── Bubble rendering ──────────────────────────────────────────────────────
-function removeEmpty() {
-  const e = $('empty-state');
-  if (e) e.remove();
 }
 
 function appendBubble(role, content, sources = []) {
@@ -953,8 +1761,6 @@ function appendBubble(role, content, sources = []) {
   if (role === 'assistant') {
     bubble.innerHTML = md(content);
     if (sources.length) appendSources(bubble, sources);
-  } else if (role === 'user') {
-    bubble.textContent = content;
   } else {
     bubble.textContent = content;
   }
@@ -980,6 +1786,52 @@ function appendSources(bubble, sources) {
   bubble.appendChild(s);
 }
 
+function appendSearchNote(query, results, meta = {}) {
+  removeEmpty();
+  const row = document.createElement('div');
+  row.className = 'msg-row searchnote';
+  const box = document.createElement('div');
+  box.className = 'search-note';
+
+  const source = meta.backend && meta.backend !== 'searxng' ? meta.backend
+    : (meta.backend === 'searxng' ? 'SearXNG' : '');
+  const bits = [`Searched “${query}”`];
+  bits.push(results.length ? `${results.length} result${results.length === 1 ? '' : 's'}` : 'no results');
+  if (source) bits.push(source);
+  if (meta.error) bits.push('unavailable');
+
+  const head = document.createElement('div');
+  head.className = 'search-note-head';
+  head.textContent = bits.join(' · ');
+  box.appendChild(head);
+
+  if (meta.unrelated) {
+    const warn = document.createElement('div');
+    warn.className = 'search-note-warn';
+    warn.textContent = 'Results look unrelated to your question';
+    box.appendChild(warn);
+  }
+
+  results.forEach(r => {
+    const a = document.createElement('a');
+    a.className = 'search-hit';
+    a.href = r.url; a.target = '_blank'; a.rel = 'noopener';
+    a.title = r.title || r.url;
+    const title = document.createElement('span');
+    title.className = 'hit-title';
+    title.textContent = r.title || r.url;
+    const domain = document.createElement('span');
+    domain.className = 'hit-domain';
+    domain.textContent = domainOf(r.url);
+    a.append(title, domain);
+    box.appendChild(a);
+  });
+
+  row.appendChild(box);
+  $('messages').appendChild(row);
+  scrollBottom();
+}
+
 function showTyping() {
   removeEmpty();
   const row = document.createElement('div');
@@ -989,7 +1841,11 @@ function showTyping() {
   $('messages').appendChild(row);
   scrollBottom();
 }
-function hideTyping() { const t = $('typing-ind'); if (t) t.remove(); }
+
+function hideTyping() {
+  const t = $('typing-ind');
+  if (t) t.remove();
+}
 
 function appendStatus(text, isError) {
   const row = document.createElement('div');
@@ -999,15 +1855,211 @@ function appendStatus(text, isError) {
   scrollBottom();
 }
 
-// ── URL detection ─────────────────────────────────────────────────────────
+// ── Markdown ──────────────────────────────────────────────────────────────
+function md(text) {
+  let h = text
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c.trimEnd()}</code></pre>`)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/^### (.+)$/gm,'<h3>$1</h3>')
+    .replace(/^## (.+)$/gm,'<h2>$1</h2>')
+    .replace(/^# (.+)$/gm,'<h1>$1</h1>')
+    .replace(/\*\*\*(.+?)\*\*\*/g,'<strong><em>$1</em></strong>')
+    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g,'<em>$1</em>')
+    .replace(/^&gt; (.+)$/gm,'<blockquote>$1</blockquote>')
+    .replace(/^[\-\*] (.+)$/gm,'<li>$1</li>')
+    .replace(/^\d+\. (.+)$/gm,'<li>$1</li>')
+    .replace(/^---+$/gm,'<hr>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\n\n/g,'</p><p>')
+    .replace(/\n/g,'<br>');
+  h = h.replace(/(<li>[\s\S]*?<\/li>)+/g, m => `<ul>${m}</ul>`);
+  if (!h.startsWith('<')) h = `<p>${h}</p>`;
+  return h;
+}
+
+// ── Search ────────────────────────────────────────────────────────────────
+// Search engines do badly with "what's the ...". Strip the question wrapper
+// but keep the user's own message untouched in the transcript.
+const SEARCH_FILLER = [
+  /^(?:hey|hi|hello|ok|okay|so|please|pls)[,:\s]+/i,
+  /^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:search(?:\s+for)?|look\s+up|find|check|google)\s*/i,
+  /^(?:search|look\s+up|find|google|check)\s+(?:for\s+|up\s+|about\s+)?/i,
+  /^(?:i\s+(?:want|need|would\s+like)\s+to\s+know|i(?:'m|\s+am)\s+wondering|do\s+you\s+know|tell\s+me|explain\s+to\s+me|give\s+me|show\s+me)\s*/i,
+  /^(?:what|who|when|where|why|how)(?:'s|’s|\s+is|\s+are|\s+was|\s+were)?\s+(?:the|a|an)\s+/i,
+  /^(?:what|who|when|where|why|how)(?:'s|’s|\s+is|\s+are|\s+was|\s+were)?\s+/i,
+];
+
+// Queries that go stale: engines happily return 2022 for "who won the NBA
+// finals". A month + year anchor nudges ranking towards fresh pages.
+const NEWS_RE = /\b(latest|newest|current|currently|today|now|this (?:year|week|month)|recent|who won|score|price|stock|release[ds]?)\b/i;
+
+const QUERY_STOPWORDS = new Set(['the', 'a', 'an', 'of', 'from']);
+
+function dateAnchor() {
+  const d = new Date();
+  return `${d.toLocaleString('en-US', { month: 'long' })} ${d.getFullYear()}`;
+}
+
+function cleanSearchQuery(text) {
+  let q = String(text || '').replace(/\s+/g, ' ').trim();
+  for (let pass = 0; pass < 3; pass++) {
+    const before = q;
+    for (const re of SEARCH_FILLER) q = q.replace(re, '');
+    q = q.trim();
+    if (q === before) break;
+  }
+  q = q
+    .replace(/\s+(?:for me|please)\s*$/i, '')
+    .replace(/[?!.,;:]+$/g, '')
+    .replace(/^[“”"']+|[“”"']+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let words = q.split(' ').filter(Boolean);
+  // Drop filler only when enough words remain to still mean something.
+  if (words.length >= 5) {
+    const trimmed = words.filter(w => !QUERY_STOPWORDS.has(w.toLowerCase()));
+    if (trimmed.length >= 3) words = trimmed;
+  }
+  if (words.length > 10) words = words.slice(0, 10);
+  q = words.join(' ');
+
+  if (q && NEWS_RE.test(String(text || '')) && !/\b(?:19|20)\d{2}\b/.test(q)) {
+    q = `${q} ${dateAnchor()}`;
+  }
+  return q || String(text || '').trim().slice(0, 80);
+}
+
+// If every title is about something else, say so instead of pretending the
+// model had evidence.
+function looksUnrelated(query, results) {
+  if (!results.length) return false;
+  const skip = new Set(['the', 'and', 'for', 'with', 'from', 'about', 'what',
+                        'who', 'when', 'where', 'this', 'that']);
+  const words = (String(query).toLowerCase().match(/[a-z0-9]{3,}/g) || [])
+    .filter(w => !skip.has(w));
+  if (!words.length) return false;
+  return results.every(r => {
+    const title = String(r.title || '').toLowerCase();
+    return !words.some(w => title.includes(w));
+  });
+}
+
+async function searchWeb(query) {
+  const lang = (settings && settings.searchRegion) || 'en-US';
+  const url = `/search?q=${encodeURIComponent(query)}&lang=${encodeURIComponent(lang)}`;
+  let resp;
+  try {
+    resp = await fetch(url);
+  } catch {
+    throw new Error('search backend not reachable');
+  }
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    let hint = body || `HTTP ${resp.status}`;
+    try { hint = JSON.parse(body).error || hint; } catch {}
+    throw new Error(hint);
+  }
+  const data = await resp.json();
+  return {
+    backend: data.backend || 'searxng',
+    fallback: !!data.fallback,
+    results: (data.results || []).slice(0, 3).map(r => ({
+      title: r.title,
+      url: r.url,
+      content: (r.content || '').slice(0, 280),
+    })),
+  };
+}
+
+function buildSearchCtx(query, results, thinking) {
+  const items = results.map((r, i) =>
+    `[${i+1}] ${r.title}\nURL: ${r.url}\n${r.content}`
+  ).join('\n\n');
+  const tail = thinking ? '' : ' /no_think';
+  return `The user asked: "${query}"\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2].${tail}`;
+}
+
+async function runSearch(original) {
+  const query = cleanSearchQuery(original);
+  setSearchStatus('Searching…', 'busy');
+
+  let found;
+  try {
+    found = await searchWeb(query);
+  } catch (e) {
+    setSearchStatus('Search unavailable — answering without it', 'warn', true);
+    console.warn('search failed:', e.message);
+    appendSearchNote(query, [], { error: e.message });
+    rememberSearch(query, [], { error: e.message });
+    return null;
+  }
+
+  const results = found.results;
+  const meta = { backend: found.backend };
+
+  if (!results.length) {
+    setSearchStatus('No results — answering without search', 'warn', true);
+    appendSearchNote(query, [], meta);
+    rememberSearch(query, [], meta);
+    return null;
+  }
+
+  const compact = results.map(r => ({ title: r.title, url: r.url }));
+  const unrelated = looksUnrelated(original, results);
+  if (unrelated) meta.unrelated = true;
+
+  appendSearchNote(query, compact, meta);
+  rememberSearch(query, compact, meta);
+
+  if (unrelated) {
+    setSearchStatus('Results look unrelated to your question', 'warn', true);
+  } else {
+    const via = found.backend === 'searxng' ? 'SearXNG' : found.backend;
+    setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'} · ${via}`);
+  }
+  return { ctx: buildSearchCtx(original, results, !!activeMode().thinking), sources: results };
+}
+
+function rememberSearch(query, results, meta = {}) {
+  const chat = activeChatId ? chats[activeChatId] : null;
+  const last = chat && chat.messages[chat.messages.length - 1];
+  if (last && last.role === 'user' && !last.search) {
+    last.search = {
+      query,
+      results,
+      backend: meta.backend || '',
+      unrelated: !!meta.unrelated,
+      error: meta.error || '',
+    };
+    persistChat(chat).catch(() => {});
+  }
+}
+
+function setSearchStatus(text, kind, sticky) {
+  const el = $('search-status');
+  if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+  if (!text) { el.textContent = ''; el.className = ''; return; }
+  el.textContent = text;
+  el.className = kind || '';
+  if (!sticky) {
+    statusTimer = setTimeout(() => {
+      el.textContent = '';
+      el.className = '';
+      statusTimer = null;
+    }, 4000);
+  }
+}
+
+// ── URL fetch ─────────────────────────────────────────────────────────────
 function extractUrl(text) {
   const m = text.match(/https?:\/\/[^\s]+/);
   return m ? m[0] : null;
 }
 
-// ── URL fetch via proxy ───────────────────────────────────────────────────
 async function fetchUrl(url) {
-  // Same origin only: the server turns the page into plain text.
   try {
     const resp = await fetch(`/fetch?url=${encodeURIComponent(url)}`);
     if (!resp.ok) return null;
@@ -1018,75 +2070,68 @@ async function fetchUrl(url) {
   }
 }
 
-function buildFetchCtx(url, content, query) {
-  return `The user asked: "${query}"\n\nHere is the content of the page at ${url}:\n\n${content}\n\nAnswer based on the page content above. Be concise. /no_think`;
+function buildFetchCtx(url, content, query, thinking) {
+  const tail = thinking ? '' : ' /no_think';
+  return `The user asked: "${query}"\n\nHere is the content of the page at ${url}:\n\n${content}\n\nAnswer based on the page content above. Be concise.${tail}`;
 }
 
-// ── SearXNG ───────────────────────────────────────────────────────────────
-async function searxSearch(query) {
-  const url = `/search?q=${encodeURIComponent(query)}&format=json`;
-  let resp;
+// ── Providers ─────────────────────────────────────────────────────────────
+function systemText(mode) {
+  return (mode.systemPrompt || '').trim();
+}
+
+async function upstreamError(resp) {
+  const text = await resp.text().catch(() => '');
+  let msg = '';
   try {
-    resp = await fetch(url);
-  } catch (e) {
-    console.warn('Search backend unreachable:', e.message);
-    throw new Error('search backend not reachable (is SearXNG running?)');
+    const j = JSON.parse(text);
+    msg = j?.error?.message || (typeof j?.error === 'string' ? j.error : '')
+       || j?.message || j?.detail || '';
+  } catch {
+    msg = text;
   }
-  if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    let hint = body || `HTTP ${resp.status}`;
-    try { hint = JSON.parse(body).error || hint; } catch {}
-    console.warn('SearXNG error:', resp.status, hint);
-    throw new Error(`search backend: ${hint}`);
-  }
-  const data = await resp.json();
-  return (data.results || []).slice(0, 3).map(r => ({
-    title: r.title, url: r.url, content: (r.content || '').slice(0, 280)
-  }));
+  msg = String(msg || '').replace(/\s+/g, ' ').trim();
+  if (msg.length > 300) msg = msg.slice(0, 300) + '…';
+  return msg ? `${msg} (HTTP ${resp.status})` : `HTTP ${resp.status}`;
 }
 
-function buildSearchCtx(query, results) {
-  const items = results.map((r, i) =>
-    `[${i+1}] ${r.title}\nURL: ${r.url}\n${r.content}`
-  ).join('\n\n');
-  return `The user asked: "${query}"\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2]. /no_think`;
-}
+async function callClaude(mode, messages, onChunk) {
+  const body = { model: mode.model, max_tokens: mode.maxTokens || 1024, messages, stream: true };
+  const sys = systemText(mode);
+  if (sys) body.system = sys;
 
-// ── API calls ─────────────────────────────────────────────────────────────
-// All three go through this server. Keys and upstream URLs never reach here.
-async function callClaude(messages, onChunk) {
-  const body = { model: settings.chat.model, max_tokens: 8192, messages, stream: true };
-  if (settings.chat.systemPrompt) body.system = settings.chat.systemPrompt;
   const resp = await fetch('/proxy/anthropic/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
   });
-  if (!resp.ok) {
-    const e = await resp.json().catch(() => ({}));
-    throw new Error(e.error?.message || e.error || `HTTP ${resp.status}`);
-  }
-  await streamSSE(resp, onChunk, evt => evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' ? evt.delta.text : null);
+  if (!resp.ok) throw new Error(await upstreamError(resp));
+  await streamSSE(resp, onChunk,
+    evt => evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' ? evt.delta.text : null);
 }
 
-async function callOpenAICompat(messages, onChunk, endpoint) {
-  const sysMsg = settings.chat.systemPrompt ? [{ role: 'system', content: settings.chat.systemPrompt }] : [];
-  const searchOn = $('search-toggle') && $('search-toggle').checked;
+async function callOpenAICompat(mode, messages, onChunk, endpoint) {
+  const sys = systemText(mode);
   const body = {
-    model: settings.chat.model,
-    messages: [...sysMsg, ...messages],
+    model: mode.model,
+    messages: sys ? [{ role: 'system', content: sys }, ...messages] : messages,
     stream: true,
-    max_tokens: searchOn ? 512 : 1024,
+    max_tokens: mode.maxTokens || 1024,
     temperature: 0.7,
     top_p: 0.8,
-    chat_template_kwargs: { enable_thinking: false },
   };
+  // Off = the local model's own thinking suppressor. OpenAI has no such
+  // parameter, so it is only sent to a local server.
+  if (!mode.thinking && endpoint.startsWith('/v1/')) {
+    body.chat_template_kwargs = { enable_thinking: false };
+  }
+
   const resp = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
   });
-  if (!resp.ok) { const e = await resp.text(); throw new Error(`HTTP ${resp.status}: ${e.slice(0,200)}`); }
+  if (!resp.ok) throw new Error(await upstreamError(resp));
   await streamSSE(resp, onChunk, evt => evt.choices?.[0]?.delta?.content || null);
 }
 
@@ -1116,91 +2161,74 @@ async function send() {
   const text = input.value.trim();
   if (!text) return;
 
-  // validate before writing anything
-  const provider = settings.chat.provider;
-  if (!settings.chat.model)
-    return appendStatus('Set a model for this chat in Settings.', true);
-  if (provider === 'claude' && !settings.apiKeys.claude.set)
+  const mode = activeMode();
+  if (!mode) return;
+  if (!mode.model) {
+    updateHeader();
+    return appendStatus('Set a model for this mode first.', true);
+  }
+  if (mode.provider === 'claude' && !settings.apiKeys.claude.set)
     return appendStatus('Add your Anthropic API key in Settings.', true);
-  if (provider === 'openai' && !settings.apiKeys.openai.set)
+  if (mode.provider === 'openai' && !settings.apiKeys.openai.set)
     return appendStatus('Add your OpenAI API key in Settings.', true);
-  if (provider === 'lan' && !settings.llmBaseUrl)
+  if (mode.provider === 'lan' && !settings.llmBaseUrl)
     return appendStatus('Add your LLM server URL in Settings.', true);
 
   input.value = '';
   autoResize();
   isStreaming = true;
   $('send-btn').disabled = true;
+  setSearchStatus('');
 
-  // create the chat on its first message
   if (!activeChatId) {
     const id = genId();
     const title = text.slice(0, 48) + (text.length > 48 ? '…' : '');
-    chats[id] = { id, title, createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    chats[id] = {
+      id, modeId: mode.id, title,
+      createdAt: Date.now(), updatedAt: Date.now(), messages: [],
+    };
     activeChatId = id;
-    chatIndex.unshift({ id, title, updatedAt: Date.now() });
+    chatIndex.unshift({ id, modeId: mode.id, title, updatedAt: Date.now() });
     renderChatList();
   }
 
   const chat = chats[activeChatId];
+  chat.modeId = mode.id;
   chat.messages.push({ role: 'user', content: text });
   appendBubble('user', text);
-  // Save now, so a crash mid-stream cannot lose the question.
-  await persistChat(chat).catch(e => console.warn('Could not save chat:', e));
+  await persistChat(chat).catch(e => console.warn('could not save chat:', e));
 
-  // search / fetch
   let sources = [];
   let apiContent = text;
-  const searchOn = $('search-toggle').checked && settings.searxngUrl;
   const detectedUrl = extractUrl(text);
+  const searchOn = mode.search && !!settings.searxngUrl;
 
   if (detectedUrl) {
-    // URL present → always try to fetch it, regardless of search toggle
-    setSearchStatus('Fetching page…');
+    setSearchStatus('Fetching page…', 'busy');
     try {
       const pageText = await fetchUrl(detectedUrl);
       if (pageText && pageText.length > 50) {
-        apiContent = buildFetchCtx(detectedUrl, pageText, text);
+        apiContent = buildFetchCtx(detectedUrl, pageText, text, !!mode.thinking);
         sources = [{ url: detectedUrl, title: detectedUrl }];
         setSearchStatus('Page fetched');
       } else if (searchOn) {
-        // Fetch returned too little — fall back to web search if enabled
-        setSearchStatus('Searching…');
-        const results = await searxSearch(text);
-        sources = results;
-        if (results.length) {
-          apiContent = buildSearchCtx(text, results);
-          setSearchStatus(`${results.length} results`);
-        } else {
-          setSearchStatus('No results');
-        }
+        const r = await runSearch(text);
+        if (r) { apiContent = r.ctx; sources = r.sources; }
       } else {
-        setSearchStatus('Fetch failed (short response)');
+        setSearchStatus('Could not read that page', 'warn', true);
       }
-    } catch (err) {
-      setSearchStatus('Fetch failed');
+    } catch {
+      setSearchStatus('Could not read that page', 'warn', true);
     }
-    setTimeout(() => setSearchStatus(''), 3000);
   } else if (searchOn) {
-    // No URL, search on → web search
-    setSearchStatus(`Searching…`);
-    try {
-      const results = await searxSearch(text);
-      sources = results;
-      if (results.length) {
-        apiContent = buildSearchCtx(text, results);
-        setSearchStatus(`${results.length} results`);
-      } else {
-        setSearchStatus('No results');
-      }
-    } catch (err) {
-      setSearchStatus('Search failed');
-    }
-    setTimeout(() => setSearchStatus(''), 3000);
+    const r = await runSearch(text);
+    if (r) { apiContent = r.ctx; sources = r.sources; }
   }
 
-  // build API history
-  const apiMsgs = chat.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+  const apiMsgs = chat.messages
+    .slice(0, -1)
+    .filter(m => !m.local)
+    .map(m => ({ role: m.role, content: m.content }));
   apiMsgs.push({ role: 'user', content: apiContent });
 
   showTyping();
@@ -1216,18 +2244,17 @@ async function send() {
       scrollBottom();
     };
 
-    if (provider === 'claude') await callClaude(apiMsgs, onChunk);
-    else if (provider === 'openai') await callOpenAICompat(apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
-    else await callOpenAICompat(apiMsgs, onChunk, '/v1/chat/completions');
+    if (mode.provider === 'claude') await callClaude(mode, apiMsgs, onChunk);
+    else if (mode.provider === 'openai') await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
+    else await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions');
 
     hideTyping();
     chat.messages.push({ role: 'assistant', content: full, sources });
     await persistChat(chat);
-
   } catch (err) {
     hideTyping();
     appendStatus('Error: ' + err.message, true);
-    chat.messages.pop(); // remove failed user message
+    chat.messages.pop();
     await persistChat(chat).catch(() => {});
   }
 
@@ -1236,28 +2263,230 @@ async function send() {
   input.focus();
 }
 
-// ── Settings modal ────────────────────────────────────────────────────────
-function openSettings() {
-  $('s-llm').value            = settings.llmBaseUrl || '';
-  $('s-searxng').value        = settings.searxngUrl || '';
-  $('s-searxng-auto').checked = !!settings.autoStartSearxng;
-  $('s-lan').checked          = !!settings.lanAccess;
-  $('s-provider').value       = settings.chat.provider;
-  $('s-model').value          = settings.chat.model || '';
-  $('s-sysprompt').value      = settings.chat.systemPrompt || '';
+// ── Mode editor ───────────────────────────────────────────────────────────
+function showManualModel(manual) {
+  $('e-model-select').hidden = manual;
+  $('e-model-text').hidden = !manual;
+  $('e-model-manual').textContent = manual ? 'Pick from list' : 'Type manually';
+  if (manual) $('e-model-text').focus();
+}
 
-  // Keys are write-only from the page's point of view: the server reports
-  // set/unset, never the value.
+async function loadModels(provider, current) {
+  const token = ++modelRequest;
+  const sel = $('e-model-select');
+  sel.innerHTML = '<option value="">Detecting models…</option>';
+  sel.disabled = true;
+  $('e-model-hint').textContent = '';
+  $('e-model-hint').className = 'field-hint';
+
+  let data;
+  try {
+    data = await apiGet(`/api/models?provider=${encodeURIComponent(provider)}`);
+  } catch (e) {
+    data = { models: [], error: e.message };
+  }
+  if (token !== modelRequest) return;      // provider changed while fetching
+
+  const models = data.models || [];
+  if (!models.length) {
+    showManualModel(true);
+    $('e-model-text').value = current || '';
+    $('e-model-hint').textContent = data.error
+      ? `Couldn't detect models: ${data.error}`
+      : 'No models returned. Type one in.';
+    $('e-model-hint').className = 'field-hint hint-warn';
+    return;
+  }
+
+  sel.innerHTML = '';
+  models.forEach(id => {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = id;
+    sel.appendChild(o);
+  });
+  if (current && !models.includes(current)) {
+    const o = document.createElement('option');
+    o.value = current;
+    o.textContent = `${current} (not detected)`;
+    sel.appendChild(o);
+  }
+  sel.disabled = false;
+  sel.value = current || models[0];
+  showManualModel(false);
+  $('e-model-text').value = '';
+  $('e-model-hint').textContent = `${models.length} model${models.length === 1 ? '' : 's'} detected.`;
+}
+
+function updateThinkingVisibility() {
+  const isClaude = $('e-provider').value === 'claude';
+  $('e-thinking-row').style.display = isClaude ? 'none' : 'flex';
+  if (isClaude) $('e-thinking').checked = false;
+}
+
+function openEditor(modeId) {
+  editorIsNew = !modeId;
+  const src = modeId
+    ? modeById(modeId)
+    : { id: '', name: '', icon: '💬', provider: 'lan', model: '',
+        search: false, thinking: false, maxTokens: 1024, systemPrompt: '', skills: [] };
+  if (!src) return;
+  editorDraft = JSON.parse(JSON.stringify(src));
+
+  $('editor-title').textContent = editorIsNew ? 'New mode' : 'Edit mode';
+  $('e-name').value = editorDraft.name || '';
+  $('e-icon').value = editorDraft.icon || '💬';
+  $('e-provider').value = editorDraft.provider || 'lan';
+  $('e-maxtokens').value = editorDraft.maxTokens || 1024;
+  $('e-search').checked = !!editorDraft.search;
+  $('e-thinking').checked = !!editorDraft.thinking;
+  $('e-prompt').value = editorDraft.systemPrompt || '';
+  $('editor-delete').style.display = editorIsNew ? 'none' : '';
+  updateThinkingVisibility();
+
+  $('editor-overlay').classList.add('open');
+  loadModels(editorDraft.provider, editorDraft.model || '');
+  $('e-name').focus();
+}
+
+function closeEditor() {
+  $('editor-overlay').classList.remove('open');
+  editorDraft = null;
+}
+
+async function saveEditor() {
+  if (!editorDraft) return;
+  const name = $('e-name').value.trim();
+  if (!name) { $('e-name').focus(); return; }
+
+  const manual = !$('e-model-text').hidden;
+  const picked = manual ? $('e-model-text').value : $('e-model-select').value;
+  // While detection is still running the select has no value; keep what the
+  // mode already had instead of silently saving an empty model.
+  const model = (picked || editorDraft.model || '').trim();
+  const provider = $('e-provider').value;
+  const maxTokens = Math.max(64, Math.min(32768, parseInt($('e-maxtokens').value, 10) || 1024));
+
+  const draft = {
+    ...editorDraft,
+    name,
+    icon: $('e-icon').value.trim() || '💬',
+    provider,
+    model,
+    search: $('e-search').checked,
+    thinking: provider === 'claude' ? false : $('e-thinking').checked,
+    maxTokens,
+    systemPrompt: $('e-prompt').value,
+  };
+  if (editorIsNew) draft.id = 'm' + genId();
+
+  const list = editorIsNew
+    ? [...modes, draft]
+    : modes.map(m => (m.id === draft.id ? draft : m));
+
+  try {
+    modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
+  } catch (e) {
+    appendStatus('Could not save mode: ' + e.message, true);
+    return;
+  }
+
+  closeEditor();
+  if (editorIsNew) {
+    selectMode(draft.id);
+  } else {
+    if (activeModeId === draft.id) {
+      renderChatList();
+      updateHeader();
+      updateComposerHint();
+    }
+    renderRail();
+  }
+}
+
+async function deleteModeFromEditor() {
+  const m = modeById(editorDraft.id);
+  if (!m) return;
+  const count = chatIndex.filter(c => c.modeId === m.id).length;
+  const others = modes.filter(x => x.id !== m.id);
+
+  const res = await askDialog({
+    title: `Delete “${m.name}”?`,
+    bodyHTML: count
+      ? `<p>${count} chat${count === 1 ? ' belongs' : 's belong'} to this mode.</p>
+         <div class="field">
+           <label class="field-label">Move them to</label>
+           <select id="dlg-target">
+             ${others.map(o => `<option value="${escHtml(o.id)}">${escHtml(o.name)}</option>`).join('')}
+           </select>
+         </div>
+         <label class="check-row">
+           <input type="checkbox" id="dlg-delete-chats">
+           <span>Delete the chats as well</span>
+         </label>`
+      : '<p>This mode has no chats.</p>',
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Delete mode', value: 'delete', danger: true },
+    ],
+  });
+
+  if (!res || res.action !== 'delete') return;
+
+  const payload = {};
+  if (count && !res.form['dlg-delete-chats']) payload.moveTo = res.form['dlg-target'];
+
+  try {
+    await apiWrite(`/api/modes/${encodeURIComponent(m.id)}`, 'DELETE', payload);
+  } catch (e) {
+    appendStatus('Could not delete mode: ' + e.message, true);
+    return;
+  }
+
+  modes = (await apiGet('/api/modes')).modes;
+  chatIndex = (await apiGet('/api/chats')).chats;
+  closeEditor();
+
+  if (!modes.some(x => x.id === activeModeId)) {
+    activeChatId = null;
+    selectMode(modes[0].id);
+  } else {
+    renderRail();
+    renderChatList();
+    updateHeader();
+  }
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────
+function openSettings() {
+  $('s-llm').value = settings.llmBaseUrl || '';
+  $('s-searxng').value = settings.searxngUrl || '';
+  $('s-searxng-auto').checked = !!settings.autoStartSearxng;
+  $('s-lan').checked = !!settings.lanAccess;
+  $('s-region').value = settings.searchRegion || 'en-US';
+  $('s-search-provider').value = settings.searchProvider || 'none';
+
   $('s-key-claude').value = '';
   $('s-key-openai').value = '';
-  pendingKeys = { claude: null, openai: null };
+  $('s-key-search').value = '';
+  pendingKeys = { claude: null, openai: null, search: null };
   $('hint-key-claude').textContent = settings.apiKeys.claude.set
     ? 'A key is saved. Type a new one to replace it.' : 'No key saved.';
   $('hint-key-openai').textContent = settings.apiKeys.openai.set
     ? 'A key is saved. Type a new one to replace it.' : 'No key saved.';
-  $('lan-hint').textContent = settings.lanUrl ? ` — other devices open ${settings.lanUrl}` : '';
+  $('hint-key-search').textContent = settings.apiKeys.search.set
+    ? 'A key is saved. Type a new one to replace it.' : 'No key saved.';
 
-  updateProviderFields();
+  // Other devices can use lilchat but never touch keys.
+  for (const p of ['claude', 'openai', 'search']) {
+    const disabled = !settings.canEditKeys;
+    $('s-key-' + p).disabled = disabled;
+    $('clear-key-' + p).disabled = disabled;
+    if (disabled) $('hint-key-' + p).textContent = 'Keys can only be changed on the Mac running lilchat.';
+  }
+  $('lan-hint').textContent = settings.lanUrl ? ` — other devices open ${settings.lanUrl}` : '';
+  $('search-test-status').textContent = '';
+
   $('import-status').textContent = '';
   $('settings-overlay').classList.add('open');
   refreshStatus(true);
@@ -1267,41 +2496,81 @@ function closeSettings() {
   $('settings-overlay').classList.remove('open');
 }
 
-function updateProviderFields() {
-  const hints = {
-    lan: 'full path or model name, e.g. mlx-community/Qwen3-8B-4bit',
-    claude: 'claude-sonnet-4-6',
-    openai: 'gpt-4o',
-  };
-  $('s-model').placeholder = hints[$('s-provider').value] || 'model name';
-}
+let lastStatus = null;
 
-// One check per launch, and one whenever Settings is opened. No polling.
 async function refreshStatus(forSettings) {
   let st = null;
   try { st = await apiGet('/api/status'); } catch {}
-  const bar = $('service-status');
-  if (!st) {
-    bar.innerHTML = '';
-  } else {
-    bar.innerHTML = `
-      <span class="st ${st.llm ? 'on' : ''}" title="${escHtml(st.llmUrl || '')}">LLM</span>
-      <span class="st ${st.searxng ? 'on' : ''}" title="${escHtml(st.searxngUrl || '')}">Search</span>`;
-  }
+  lastStatus = st;
+  renderStatusChips(st);
   if (forSettings) {
     $('settings-status').textContent = st
-      ? `LLM ${st.llm ? 'reachable' : 'not reachable'} · Search ${st.searxng ? 'ready' : (st.searxngConfigured ? 'not running' : 'not configured')}`
+      ? `LLM ${st.llm ? 'reachable' : 'not reachable'} · Search ${st.searchOk ? 'ready'
+          : (st.searchBackend === 'none' ? 'not configured' : 'not reachable')}`
       : 'Could not read service status.';
   }
 }
 
-$('s-provider').addEventListener('change', updateProviderFields);
+function renderStatusChips(st) {
+  const box = $('rail-status');
+  box.innerHTML = '';
+  const add = (label, ok, title, which) => {
+    const b = document.createElement('button');
+    b.className = 'st-chip' + (ok ? ' on' : '');
+    b.title = title;
+    b.dataset.which = which;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    b.append(dot, document.createTextNode(label));
+    b.addEventListener('click', () => showStatusDetail(which));
+    box.appendChild(b);
+  };
 
-for (const p of ['claude', 'openai']) {
-  $('clear-key-' + p).addEventListener('click', () => {
-    pendingKeys[p] = '';                    // applied on save
-    $('s-key-' + p).value = '';
-    $('hint-key-' + p).textContent = 'Will be removed when you save.';
+  const llmOk = !!(st && st.llm);
+  const searchOk = !!(st && st.searchOk);
+  const searchName = !st ? 'search' : st.searchBackend === 'searxng' ? 'SearXNG'
+    : st.searchBackend === 'none' ? 'nothing configured' : st.searchBackend;
+
+  add('LLM', llmOk,
+      st ? `LLM ${llmOk ? 'reachable' : 'not reachable'} — ${st.llmUrl || 'no URL set'}`
+         : 'LLM status unknown',
+      'llm');
+  add('Search', searchOk,
+      st ? `Search via ${searchName}${searchOk ? '' : ' — not ready'}` : 'Search status unknown',
+      'search');
+}
+
+function showStatusDetail(which) {
+  const st = lastStatus;
+  if (!st) {
+    return askDialog({
+      title: 'Service status',
+      bodyHTML: '<p>Could not read service status.</p>',
+      actions: [{ label: 'OK', value: null, primary: true }],
+    });
+  }
+
+  let body;
+  if (which === 'llm') {
+    body = `<p><strong>LLM ${st.llm ? 'reachable' : 'not reachable'}</strong></p>
+      <p class="field-hint">${escHtml(st.llmUrl || 'No LLM server URL set')}</p>`;
+    if (!st.llm) body += '<p class="field-hint">Start your model server, or change the URL in Settings → Providers.</p>';
+  } else {
+    const provider = st.searchProvider || 'none';
+    const backend = st.searchBackend || 'none';
+    body = `<p><strong>${backend === 'none' ? 'No search backend'
+      : backend === 'searxng' ? 'SearXNG' : backend}</strong></p>`;
+    if (provider !== 'none') {
+      body += `<p class="field-hint">${escHtml(provider)} key ${st.searchKeySet ? 'saved' : 'missing'}</p>`;
+    }
+    body += `<p class="field-hint">SearXNG ${escHtml(st.searxngUrl || 'no URL')} — ${st.searxng ? 'reachable' : 'not reachable'}</p>
+      <p class="field-hint">Region ${escHtml((settings && settings.searchRegion) || 'en-US')}</p>`;
+  }
+
+  askDialog({
+    title: which === 'llm' ? 'Language model' : 'Search',
+    bodyHTML: body,
+    actions: [{ label: 'OK', value: null, primary: true }],
   });
 }
 
@@ -1311,18 +2580,15 @@ $('save-settings').addEventListener('click', async () => {
     searxngUrl: $('s-searxng').value.trim(),
     autoStartSearxng: $('s-searxng-auto').checked,
     lanAccess: $('s-lan').checked,
-    chat: {
-      provider: $('s-provider').value,
-      model: $('s-model').value.trim(),
-      systemPrompt: $('s-sysprompt').value,
-    },
+    searchRegion: $('s-region').value,
+    searchProvider: $('s-search-provider').value,
   };
 
   const keys = {};
-  for (const p of ['claude', 'openai']) {
+  for (const p of ['claude', 'openai', 'search']) {
     const typed = $('s-key-' + p).value.trim();
     if (typed) keys[p] = typed;
-    else if (pendingKeys[p] === '') keys[p] = null;   // explicit clear
+    else if (pendingKeys[p] === '') keys[p] = null;
   }
   if (Object.keys(keys).length) payload.apiKeys = keys;
 
@@ -1337,16 +2603,94 @@ $('save-settings').addEventListener('click', async () => {
 
   closeSettings();
   refreshStatus(false);
+  updateHeader();
   if (restart) appendStatus('Restart lilchat to apply the network setting.', false);
 });
 
-$('settings-btn').addEventListener('click', openSettings);
-$('close-settings').addEventListener('click', closeSettings);
-$('settings-overlay').addEventListener('click', e => { if (e.target === $('settings-overlay')) closeSettings(); });
+for (const p of ['claude', 'openai', 'search']) {
+  $('clear-key-' + p).addEventListener('click', () => {
+    pendingKeys[p] = '';
+    $('s-key-' + p).value = '';
+    $('hint-key-' + p).textContent = 'Will be removed when you save.';
+  });
+}
 
-// ── Import / Export ───────────────────────────────────────────────────────
-const EXPORT_FORMAT = 'lilchat';
-const ATTACHMENT_CHAR_CAP = 4000;   // per attachment, so imports don't swamp the local model's context
+$('test-search').addEventListener('click', async () => {
+  const el = $('search-test-status');
+  el.className = 'field-hint';
+  el.textContent = 'Testing…';
+  try {
+    const r = await apiGet('/api/search-test?q=' + encodeURIComponent('latest macOS release'));
+    if (!r.ok) {
+      el.className = 'field-hint err';
+      el.textContent = 'Failed: ' + (r.error || 'no results');
+      return;
+    }
+    el.className = 'field-hint ok';
+    el.textContent = `${r.backend}${r.fallback ? ' (after fallback)' : ''} · ${r.count} result${r.count === 1 ? '' : 's'}`
+      + (r.first ? ` · “${r.first}”` : '');
+  } catch (e) {
+    el.className = 'field-hint err';
+    el.textContent = 'Failed: ' + e.message;
+  }
+});
+
+$('rail-settings').addEventListener('click', openSettings);
+$('close-settings').addEventListener('click', closeSettings);
+$('settings-overlay').addEventListener('click', e => {
+  if (e.target === $('settings-overlay')) closeSettings();
+});
+
+// ── Dialog ────────────────────────────────────────────────────────────────
+function closeDialog() {
+  $('dialog-overlay').classList.remove('open');
+  $('dialog-body').innerHTML = '';
+  $('dialog-actions').innerHTML = '';
+  dialogCancel = null;
+}
+
+function askDialog({ title, bodyHTML, actions }) {
+  return new Promise(resolve => {
+    $('dialog-title').textContent = title;
+    $('dialog-body').innerHTML = bodyHTML;
+    const box = $('dialog-actions');
+    box.innerHTML = '';
+
+    const done = value => {
+      closeDialog();
+      resolve(value);
+    };
+    dialogCancel = () => done(null);
+
+    actions.forEach(a => {
+      const b = document.createElement('button');
+      b.className = a.danger ? 'danger-btn' : (a.primary ? 'primary-btn' : 'link-btn');
+      b.textContent = a.label;
+      b.addEventListener('click', () => {
+        const form = {};
+        $('dialog-body').querySelectorAll('select,input').forEach(el => {
+          form[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+        });
+        done({ action: a.value, form });
+      });
+      box.appendChild(b);
+    });
+
+    $('dialog-overlay').classList.add('open');
+    const first = $('dialog-body').querySelector('input, select');
+    if (first) { first.focus(); if (first.select) first.select(); }
+  });
+}
+
+$('dialog-overlay').addEventListener('click', e => {
+  if (e.target === $('dialog-overlay') && dialogCancel) dialogCancel();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('dialog-overlay').classList.contains('open') && dialogCancel) dialogCancel();
+});
+
+// ── Import / export ───────────────────────────────────────────────────────
+const ATTACHMENT_CHAR_CAP = 4000;
 
 function setImportStatus(text, isErr) {
   const el = $('import-status');
@@ -1365,8 +2709,6 @@ async function exportChats() {
   const name = `lilchat-export-${new Date().toISOString().slice(0, 10)}.json`;
   const text = JSON.stringify(payload, null, 2);
 
-  // Blob downloads are unreliable in WKWebView, so the desktop window saves
-  // through a real NSSavePanel. A plain browser still gets a download.
   const native = window.pywebview && window.pywebview.api;
   if (native && native.save_file) {
     try {
@@ -1374,7 +2716,7 @@ async function exportChats() {
       setImportStatus(path ? `Exported ${count} chat(s).` : 'Export cancelled.');
       return;
     } catch (e) {
-      console.warn('Native save failed, falling back to a download:', e);
+      console.warn('native save failed, falling back to a download:', e);
     }
   }
 
@@ -1389,14 +2731,10 @@ async function exportChats() {
   setImportStatus(`Exported ${count} chat(s).`);
 }
 
-// id whose base36 prefix encodes the creation time, so it sorts/groups like native chats
 function idFromTime(ms) {
   return ms.toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-// Claude.ai export: one message's displayable text.
-// Prefer the `content` text blocks; the flat `text` field contains placeholder lines
-// ("This block is not supported…") wherever a tool/thinking block sat.
 function claudeMessageText(msg) {
   const blocks = Array.isArray(msg.content) ? msg.content : [];
   let text = blocks.filter(b => b && b.type === 'text' && b.text)
@@ -1423,7 +2761,6 @@ function claudeAttachmentsText(msg) {
   return parts.join('\n\n');
 }
 
-// Claude.ai `conversations.json` → { id: chat }
 function convertClaudeExport(convs) {
   const out = {};
   let skippedEmpty = 0;
@@ -1437,9 +2774,9 @@ function convertClaudeExport(convs) {
         const att = claudeAttachmentsText(m);
         if (att) content = content ? `${content}\n\n${att}` : att;
       }
-      if (!content) continue;                      // e.g. assistant turns that were only tool calls
+      if (!content) continue;
       const last = msgs[msgs.length - 1];
-      if (last && last.role === role) last.content += '\n\n' + content;   // keep strict user/assistant alternation
+      if (last && last.role === role) last.content += '\n\n' + content;
       else msgs.push({ role, content });
     }
     if (!msgs.length) { skippedEmpty++; continue; }
@@ -1447,19 +2784,15 @@ function convertClaudeExport(convs) {
     const title = (conv.name || '').trim()
       || msgs[0].content.slice(0, 48) + (msgs[0].content.length > 48 ? '…' : '');
     out[idFromTime(created)] = {
-      title,
-      created,
-      messages: msgs,
-      source: 'claude.ai',
-      sourceId: conv.uuid,
+      title, created, messages: msgs,
+      source: 'claude.ai', sourceId: conv.uuid,
     };
   }
   return { chats: out, skippedEmpty };
 }
 
-// Accepts either a lilchat export or a Claude.ai export; returns { chats, label, skippedEmpty }
 function parseImport(json) {
-  if (json && json.format === EXPORT_FORMAT && json.chats && typeof json.chats === 'object') {
+  if (json && json.format === 'lilchat' && json.chats && typeof json.chats === 'object') {
     return { chats: json.chats, label: 'lilchat', skippedEmpty: 0 };
   }
   if (Array.isArray(json) && json.length && json.every(c => c && Array.isArray(c.chat_messages))) {
@@ -1470,18 +2803,38 @@ function parseImport(json) {
 }
 
 async function importChatFiles(files) {
+  const target = await askDialog({
+    title: 'Import into which mode?',
+    bodyHTML: `<p>Every imported chat will be filed under one mode.</p>
+      <div class="field">
+        <label class="field-label">Mode</label>
+        <select id="dlg-import-mode">
+          ${modes.map(m => `<option value="${escHtml(m.id)}">${escHtml(m.icon)} ${escHtml(m.name)}</option>`).join('')}
+        </select>
+      </div>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Import', value: 'import', primary: true },
+    ],
+  });
+  if (!target || target.action !== 'import') return;
+  const modeId = target.form['dlg-import-mode'];
+
   let added = 0, dup = 0, skippedEmpty = 0;
   const labels = new Set();
   const seenIds = new Set(chatIndex.map(c => c.id));
   const seenSource = new Set(chatIndex.map(c => c.sourceId).filter(Boolean));
+  const pending = [];
 
   for (const file of files) {
     let json;
     try { json = JSON.parse(await file.text()); }
     catch { return setImportStatus(`${file.name}: not valid JSON.`, true); }
+
     let parsed;
     try { parsed = parseImport(json); }
     catch (e) { return setImportStatus(`${file.name}: ${e.message}`, true); }
+
     labels.add(parsed.label);
     skippedEmpty += parsed.skippedEmpty;
 
@@ -1490,21 +2843,57 @@ async function importChatFiles(files) {
       if (seenIds.has(id) || (chat.sourceId && seenSource.has(chat.sourceId))) { dup++; continue; }
       if (!chat.created) chat.created = parseInt(id.slice(0, 8), 36) || Date.now();
       chat.id = id;
-      try {
-        const res = await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'PUT', chat);
-        chatIndex.push(res.chat);
-      } catch (e) {
-        console.warn('Import failed for chat', id, e);
-        continue;
-      }
       seenIds.add(id);
       if (chat.sourceId) seenSource.add(chat.sourceId);
+      pending.push(chat);
+    }
+  }
+
+  // Folders first: a chat may only point at a folder its mode already has.
+  const targetMode = modeById(modeId);
+  const folderByName = new Map(
+    ((targetMode && targetMode.folders) || []).map(f => [f.name.toLowerCase(), f.id]));
+  const addedFolders = [];
+
+  for (const chat of pending) {
+    const folderName = String(chat.folderName || '').trim();
+    delete chat.folderName;
+    if (!folderName) continue;
+    const key = folderName.toLowerCase();
+    let fid = folderByName.get(key);
+    if (!fid) {
+      fid = 'f' + genId();
+      folderByName.set(key, fid);
+      addedFolders.push({ id: fid, name: folderName.slice(0, 60), open: true });
+    }
+    chat.folderId = fid;
+  }
+
+  if (addedFolders.length && targetMode) {
+    const list = modes.map(m => (m.id === targetMode.id
+      ? { ...m, folders: [...(m.folders || []), ...addedFolders] }
+      : m));
+    try {
+      modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
+    } catch (e) {
+      console.warn('could not create imported folders:', e);
+    }
+  }
+
+  for (const chat of pending) {
+    chat.modeId = modeId;
+    try {
+      const res = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}`, 'PUT', chat);
+      chatIndex.push(res.chat);
       added++;
+    } catch (e) {
+      console.warn('import failed for chat', chat.id, e);
     }
   }
 
   renderChatList();
   const bits = [`Imported ${added} chat(s) from ${[...labels].join(' + ')}.`];
+  if (addedFolders.length) bits.push(`${addedFolders.length} folder(s) created.`);
   if (dup) bits.push(`${dup} duplicate(s) skipped.`);
   if (skippedEmpty) bits.push(`${skippedEmpty} empty conversation(s) skipped.`);
   setImportStatus(bits.join(' '));
@@ -1514,33 +2903,75 @@ $('export-chats').addEventListener('click', exportChats);
 $('import-chats').addEventListener('click', () => $('import-file').click());
 $('import-file').addEventListener('change', e => {
   if (e.target.files.length) importChatFiles([...e.target.files]);
-  e.target.value = '';   // allow re-importing the same file
+  e.target.value = '';
 });
 
-// ── Sidebar ───────────────────────────────────────────────────────────────
-$('sidebar-toggle').addEventListener('click', () => {
-  $('sidebar').classList.toggle('collapsed');
-});
+// ── Wiring ────────────────────────────────────────────────────────────────
+$('add-mode-btn').addEventListener('click', () => openEditor(null));
+$('banner-edit').addEventListener('click', () => openEditor(activeModeId));
+$('panel-edit').addEventListener('click', () => openEditor(activeModeId));
+$('head-model').addEventListener('click', () => openEditor(activeModeId));
+$('panel-toggle').addEventListener('click', () => setPanelCollapsed(!panelCollapsed));
 $('new-chat-btn').addEventListener('click', newChat);
+$('new-folder-btn').addEventListener('click', newFolder);
 
-// ── Input ─────────────────────────────────────────────────────────────────
+$('editor-back').addEventListener('click', closeEditor);
+$('editor-cancel').addEventListener('click', closeEditor);
+$('editor-save').addEventListener('click', saveEditor);
+$('editor-delete').addEventListener('click', deleteModeFromEditor);
+
+$('e-provider').addEventListener('change', () => {
+  updateThinkingVisibility();
+  const current = ($('e-model-text').hidden ? $('e-model-select').value : $('e-model-text').value).trim();
+  loadModels($('e-provider').value, current);
+});
+$('e-model-manual').addEventListener('click', () => {
+  const manual = $('e-model-text').hidden;
+  if (manual) {
+    $('e-model-text').value = $('e-model-select').value || '';
+  } else {
+    const typed = $('e-model-text').value.trim();
+    if (typed) {
+      const sel = $('e-model-select');
+      if (![...sel.options].some(o => o.value === typed)) {
+        const o = document.createElement('option');
+        o.value = typed; o.textContent = `${typed} (typed)`;
+        sel.appendChild(o);
+      }
+      sel.value = typed;
+    }
+  }
+  showManualModel(manual);
+});
+
+// Grows from one line up to half the chat pane, then scrolls. The cap is
+// measured, not a fixed pixel value, so it follows the window.
 function autoResize() {
   const t = $('user-input');
+  const pane = $('messages');
+  // Measure the pane while the box is still one line tall, otherwise the box
+  // growing shrinks the pane and the cap chases its own tail.
   t.style.height = 'auto';
-  t.style.height = Math.min(t.scrollHeight, 200) + 'px';
+  const cap = Math.max(56, Math.floor((pane ? pane.clientHeight : window.innerHeight) * 0.5));
+  t.style.maxHeight = cap + 'px';
+  const h = Math.min(t.scrollHeight, cap);
+  t.style.height = h + 'px';
+  t.style.overflowY = t.scrollHeight > cap ? 'auto' : 'hidden';
 }
 $('user-input').addEventListener('input', autoResize);
 $('user-input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $('send-btn').addEventListener('click', send);
+window.addEventListener('resize', autoResize);
 
 // ── Init ──────────────────────────────────────────────────────────────────
 async function init() {
   try {
     settings = await apiGet('/api/settings');
-    const idx = await apiGet('/api/chats');
-    chatIndex = idx.chats || [];
+    const [m, c] = await Promise.all([apiGet('/api/modes'), apiGet('/api/chats')]);
+    modes = m.modes || [];
+    chatIndex = c.chats || [];
   } catch (e) {
     $('messages').innerHTML = `
       <div id="empty-state">
@@ -1550,11 +2981,22 @@ async function init() {
     return;
   }
 
-  renderChatList();
-  refreshStatus(false);
+  const last = settings.ui && settings.ui.lastMode;
+  activeModeId = modes.some(m => m.id === last) ? last : (modes[0] && modes[0].id);
+  panelCollapsed = !!(settings.ui && settings.ui.chatPanelCollapsed);
+  $('chat-panel').classList.toggle('collapsed', panelCollapsed);
+  $('panel-toggle').textContent = panelCollapsed ? '⟩' : '⟨';
 
-  // Nothing configured yet — show Settings instead of failing on first send.
-  if (!settings.chat.model) openSettings();
+  renderRail();
+  renderChatList();
+  renderMessages();
+  updateHeader();
+  updateComposerHint();
+  refreshStatus(false);
+  autoResize();
+
+  const mode = activeMode();
+  if (mode && !mode.model) openEditor(mode.id);
 }
 
 init();

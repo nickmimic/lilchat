@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import atexit
 import os
+import secrets
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 import webview
 
@@ -108,6 +110,18 @@ def find_searxng() -> str | None:
     return None
 
 
+def searxng_pins_settings(exe: str) -> bool:
+    """A wrapper script that exports SEARXNG_SETTINGS_PATH wins over ours.
+    Detect it so we don't spend 10 s starting against a config that is
+    silently replaced."""
+    try:
+        with open(exe, "r", encoding="utf-8", errors="ignore") as f:
+            head = f.read(2048)
+    except OSError:
+        return False
+    return "SEARXNG_SETTINGS_PATH" in head
+
+
 def ensure_searxng(settings: dict):
     """Reuse a running instance, else start one. Returns the Popen we own, or
     None when nothing was started."""
@@ -125,12 +139,56 @@ def ensure_searxng(settings: dict):
               "(chat and URL fetch still work)", flush=True)
         return None
 
-    print(f"lilchat: starting {exe}", flush=True)
+    conf = ensure_searxng_settings(url)
+    pinned = searxng_pins_settings(exe)
+    if pinned:
+        print(f"lilchat: {exe} pins its own SEARXNG_SETTINGS_PATH; using that. "
+              f"lilchat's copy is at {conf} (unused until the pin is removed).", flush=True)
+        conf = None
+    else:
+        print(f"lilchat: starting {exe} (settings: {conf})", flush=True)
     _searxng_log = open(store.searxng_log_path(), "ab", buffering=0)
+    proc = _spawn_searxng(exe, url, conf)
+    if proc is None:
+        return None
+
+    # Wait up to 10s for the port; keep the window responsive afterwards.
+    for _ in range(20):
+        if proxy.port_open(url, 0.5):
+            print("lilchat: SearXNG ready", flush=True)
+            return proc
+        if proc.poll() is not None:
+            break
+        time.sleep(0.5)
+
+    # A wrapper script that hardcodes SEARXNG_SETTINGS_PATH ignores ours; if
+    # that attempt died, try once with the wrapper's own settings.
+    if proc.poll() is not None and not pinned:
+        print("lilchat: SearXNG exited with our settings; retrying with its own",
+              file=sys.stderr, flush=True)
+        proc = _spawn_searxng(exe, url, None)
+        for _ in range(20):
+            if proxy.port_open(url, 0.5):
+                print("lilchat: SearXNG ready (own settings)", flush=True)
+                return proc
+            if proc is None or proc.poll() is not None:
+                break
+            time.sleep(0.5)
+
+    print("lilchat: SearXNG did not come up; search may be unavailable",
+          file=sys.stderr, flush=True)
+    return proc
+
+
+def _spawn_searxng(exe: str, url: str, conf: str | None):
     env = dict(os.environ)
     env["PATH"] = search_path()
+    if conf:
+        env["SEARXNG_SETTINGS_PATH"] = conf
+    else:
+        env.pop("SEARXNG_SETTINGS_PATH", None)
     try:
-        proc = subprocess.Popen(
+        return subprocess.Popen(
             [exe],
             stdin=subprocess.DEVNULL,
             stdout=_searxng_log,
@@ -143,19 +201,80 @@ def ensure_searxng(settings: dict):
         print(f"lilchat: could not start searxng: {e}", file=sys.stderr, flush=True)
         return None
 
-    # Wait up to 10s for the port; keep the window responsive afterwards.
-    for _ in range(20):
-        if proxy.port_open(url, 0.5):
-            print("lilchat: SearXNG ready", flush=True)
-            return proc
-        if proc.poll() is not None:
-            print("lilchat: SearXNG exited on start — see "
-                  f"{store.searxng_log_path()}", file=sys.stderr, flush=True)
-            return None
-        time.sleep(0.5)
-    print("lilchat: SearXNG did not come up in 10s; search may be unavailable",
-          file=sys.stderr, flush=True)
-    return proc
+
+# Only engines tested to answer on a normal home connection. DuckDuckGo,
+# Google, Yahoo and Google CSE carry most queries; bing is kept at a lower
+# weight because it is easily skewed by the exit region; wikipedia is a
+# reliable long tail. Everything else is left out on purpose — a full default
+# engine set spends most of its time hitting CAPTCHAs and timeouts.
+SEARXNG_ENGINES = (
+    "duckduckgo", "google", "yahoo", "google cse", "bing", "wikipedia",
+)
+
+
+def ensure_searxng_settings(url: str) -> str:
+    """Write lilchat's own SearXNG config once, with a per-install secret.
+
+    Kept in Application Support, so a reinstall or an update does not rotate
+    the secret and the user's own ~/searxng stays untouched.
+    """
+    conf_dir = store.data_dir() / "searxng"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    path = conf_dir / "settings.yml"
+    secret_path = conf_dir / "secret_key"
+
+    try:
+        secret = secret_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        secret = ""
+    if len(secret) < 32:
+        secret = secrets.token_hex(32)
+        secret_path.write_text(secret, encoding="utf-8")
+        try:
+            os.chmod(secret_path, 0o600)
+        except OSError:
+            pass
+
+    if path.exists():
+        return str(path)
+
+    try:
+        port = urllib.parse.urlsplit(url if "//" in url else "//" + url).port or 8888
+    except ValueError:
+        port = 8888
+
+    lines = [
+        "# Written by lilchat. Delete this file to have it rebuilt.",
+        "use_default_settings:",
+        "  engines:",
+        "    keep_only:",
+    ]
+    lines += [f"      - {e}" for e in SEARXNG_ENGINES]
+    lines.append("engines:")
+    for e in SEARXNG_ENGINES:
+        lines.append(f"  - name: {e}")
+        lines.append("    disabled: false")
+        if e == "bing":
+            lines.append("    weight: 0.5")
+    lines += [
+        "server:",
+        '  bind_address: "127.0.0.1"',
+        f"  port: {port}",
+        f'  secret_key: "{secret}"',
+        "  limiter: false",
+        "general:",
+        '  contact_url: "mailto:lilchat@localhost"',
+        "search:",
+        "  formats:",
+        "    - html",
+        "    - json",
+        "outgoing:",
+        "  request_timeout: 6.0",
+        "  max_request_timeout: 10.0",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return str(path)
 
 
 def stop_searxng(proc) -> None:

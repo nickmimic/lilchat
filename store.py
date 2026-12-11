@@ -35,6 +35,9 @@ _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _lock = threading.RLock()
 
 _settings_cache: tuple[tuple[int, int] | None, dict | None] = (None, None)
+# mode id -> set of folder ids, cached by modes.json's mtime so a chat write
+# does not re-parse the whole file.
+_folders_cache: tuple[tuple[int, int], dict] | None = None
 
 
 # ── paths ────────────────────────────────────────────────────────────────
@@ -128,6 +131,12 @@ def write_json(path: Path, obj, private: bool = False) -> None:
 
 
 # ── settings ─────────────────────────────────────────────────────────────
+# Region drives SearXNG's language and the keyed providers' country/language.
+SEARCH_REGIONS = ("auto", "en-US", "en-GB", "en-CA", "en-AU", "de-DE",
+                  "fr-FR", "es-ES", "ja-JP")
+SEARCH_PROVIDERS = ("none", "brave", "tavily", "serper")
+
+
 def default_settings() -> dict:
     return {
         "version": 1,
@@ -135,10 +144,12 @@ def default_settings() -> dict:
         "searxngUrl": "http://localhost:8888",
         "autoStartSearxng": True,
         "lanAccess": True,
+        "searchRegion": "en-US",
+        "searchProvider": "none",
         # Provider + model + prompt move into modes in the next phase; for now
         # they stay here so the existing single-chat UI keeps working.
         "chat": {"provider": "lan", "model": "", "systemPrompt": ""},
-        "apiKeys": {"claude": "", "openai": ""},
+        "apiKeys": {"claude": "", "openai": "", "search": ""},
         "window": {"width": 1180, "height": 820, "x": None, "y": None},
         "ui": {"lastMode": None, "chatPanelCollapsed": False},
     }
@@ -148,7 +159,8 @@ def normalize_settings(raw) -> dict:
     s = default_settings()
     if not isinstance(raw, dict):
         return s
-    for key in ("version", "llmBaseUrl", "searxngUrl", "autoStartSearxng", "lanAccess"):
+    for key in ("version", "llmBaseUrl", "searxngUrl", "autoStartSearxng", "lanAccess",
+                "searchRegion", "searchProvider"):
         if key in raw:
             s[key] = raw[key]
     for group in ("chat", "apiKeys", "window", "ui"):
@@ -157,12 +169,16 @@ def normalize_settings(raw) -> dict:
     # types that the UI trusts
     s["lanAccess"] = bool(s["lanAccess"])
     s["autoStartSearxng"] = bool(s["autoStartSearxng"])
+    if s.get("searchRegion") not in SEARCH_REGIONS:
+        s["searchRegion"] = "en-US"
+    if s.get("searchProvider") not in SEARCH_PROVIDERS:
+        s["searchProvider"] = "none"
     if s["chat"].get("provider") not in ("lan", "claude", "openai"):
         s["chat"]["provider"] = "lan"
     for k in ("model", "systemPrompt"):
         if not isinstance(s["chat"].get(k), str):
             s["chat"][k] = ""
-    for k in ("claude", "openai"):
+    for k in ("claude", "openai", "search"):
         if not isinstance(s["apiKeys"].get(k), str):
             s["apiKeys"][k] = ""
     return s
@@ -218,6 +234,8 @@ def _entry(chat: dict) -> dict:
         e["modeId"] = chat["modeId"]
     if chat.get("sourceId"):
         e["sourceId"] = chat["sourceId"]
+    if chat.get("folderId"):
+        e["folderId"] = chat["folderId"]
     return e
 
 
@@ -255,6 +273,29 @@ def get_chat(chat_id: str):
     return chat
 
 
+def _known_folders() -> dict:
+    """{modeId: {folderId, …}} straight from modes.json, cached by mtime."""
+    global _folders_cache
+    p = modes_path()
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
+    key = (st.st_mtime_ns, st.st_size)
+    if _folders_cache is not None and _folders_cache[0] == key:
+        return _folders_cache[1]
+    data = read_json(p, {}) or {}
+    raw = data.get("modes") if isinstance(data, dict) else data
+    out: dict = {}
+    for m in raw or []:
+        if not isinstance(m, dict):
+            continue
+        out[str(m.get("id"))] = {str(f.get("id")) for f in (m.get("folders") or [])
+                                 if isinstance(f, dict)}
+    _folders_cache = (key, out)
+    return out
+
+
 def put_chat(chat: dict) -> dict:
     cid = str(chat.get("id") or "")
     if not valid_id(cid):
@@ -272,6 +313,15 @@ def put_chat(chat: dict) -> dict:
         chat["updatedAt"] = now
         if not chat.get("title"):
             chat["title"] = "Untitled"
+        # A folder belongs to a mode; keep it only when that mode really has
+        # it, otherwise the chat shows up in the main list as if unfiled.
+        fid = chat.get("folderId")
+        mode_id = str(chat.get("modeId") or "")
+        if (isinstance(fid, str) and _ID_RE.match(fid)
+                and fid in _known_folders().get(mode_id, set())):
+            chat["folderId"] = fid
+        else:
+            chat.pop("folderId", None)
         write_json(chats_dir() / f"{cid}.json", chat, private=True)
         idx = [e for e in chat_index() if e.get("id") != cid]
         idx.append(_entry(chat))
@@ -302,3 +352,238 @@ def all_chats() -> dict:
         if chat:
             out[chat["id"]] = chat
     return out
+
+
+# ── modes ────────────────────────────────────────────────────────────────
+MODE_PROVIDERS = ("lan", "claude", "openai")
+MAX_MODES = 40
+MAX_FOLDERS = 30
+MAX_PROMPT = 200_000
+
+
+def default_modes(settings: dict) -> list[dict]:
+    """First launch: carry the old global provider/model/prompt into Casual so
+    an existing setup keeps working, and give Search the same model."""
+    chat = settings.get("chat") or {}
+    provider = chat.get("provider") if chat.get("provider") in MODE_PROVIDERS else "lan"
+    model = (chat.get("model") or "").strip()
+    prompt = chat.get("systemPrompt") or ""
+    return [
+        {
+            "id": "casual", "name": "Casual", "icon": "💬", "order": 0,
+            "provider": provider, "model": model,
+            "search": False, "thinking": False, "maxTokens": 1024,
+            "systemPrompt": prompt, "skills": [],
+        },
+        {
+            "id": "search", "name": "Search", "icon": "🔎", "order": 1,
+            "provider": provider, "model": model,
+            "search": True, "thinking": False, "maxTokens": 512,
+            "systemPrompt": "", "skills": [],
+        },
+    ]
+
+
+def normalize_folders(raw) -> list[dict]:
+    """Mode folders: [{id, name, open}]. Order is display order."""
+    out, seen = [], set()
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:60]
+        if not name:
+            continue
+        fid = str(item.get("id") or "").strip()
+        if not _ID_RE.match(fid):
+            fid = "f" + os.urandom(4).hex()
+        if fid in seen:
+            continue
+        seen.add(fid)
+        out.append({"id": fid, "name": name, "open": bool(item.get("open", True))})
+        if len(out) >= MAX_FOLDERS:
+            break
+    return out
+
+
+def normalize_mode(raw: dict, index: int) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("each mode must be an object")
+    mid = str(raw.get("id") or "").strip()
+    if mid and not _ID_RE.match(mid):
+        raise ValueError(f"invalid mode id: {mid!r}")
+    if not mid:
+        mid = "m" + os.urandom(4).hex()
+
+    try:
+        max_tokens = int(raw.get("maxTokens") or 1024)
+    except (TypeError, ValueError):
+        max_tokens = 1024
+
+    skills = []
+    for item in raw.get("skills") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:200]
+        content = item.get("content")
+        if name and isinstance(content, str):
+            skills.append({"name": name, "content": content[:MAX_PROMPT]})
+
+    return {
+        "id": mid,
+        "name": (str(raw.get("name") or "").strip()[:60] or f"Mode {index + 1}"),
+        "icon": (str(raw.get("icon") or "").strip()[:8] or "💬"),
+        "order": index,
+        "provider": raw.get("provider") if raw.get("provider") in MODE_PROVIDERS else "lan",
+        "model": str(raw.get("model") or "").strip()[:200],
+        "search": bool(raw.get("search")),
+        "thinking": bool(raw.get("thinking")),
+        "maxTokens": max(64, min(32768, max_tokens)),
+        "systemPrompt": str(raw.get("systemPrompt") or "")[:MAX_PROMPT],
+        "skills": skills,
+        "folders": normalize_folders(raw.get("folders")),
+    }
+
+
+def _create_default_modes() -> list[dict]:
+    modes = default_modes(load_settings())
+    write_json(modes_path(), {"version": 1, "modes": modes})
+    return modes
+
+
+def load_modes() -> list[dict]:
+    """Modes, created on first use. Also adopts chats written before modes
+    existed, so nothing disappears from the sidebar after upgrading."""
+    with _lock:
+        data = read_json(modes_path(), None)
+        if isinstance(data, dict):
+            raw = data.get("modes")
+        elif isinstance(data, list):
+            raw = data
+        else:
+            raw = None
+
+        modes = []
+        for i, item in enumerate(raw or []):
+            try:
+                modes.append(normalize_mode(item, i))
+            except ValueError:
+                continue            # skip a broken entry, keep the rest
+        if not modes:
+            modes = _create_default_modes()
+
+    _assign_chat_modes(modes[0]["id"])
+    return copy.deepcopy(modes)
+
+
+def save_modes(raw_modes: list) -> list[dict]:
+    if not isinstance(raw_modes, list) or not raw_modes:
+        raise ValueError("Keep at least one mode.")
+    if len(raw_modes) > MAX_MODES:
+        raise ValueError(f"Too many modes (max {MAX_MODES}).")
+
+    clean, seen = [], set()
+    for i, item in enumerate(raw_modes):
+        mode = normalize_mode(item, i)
+        if mode["id"] in seen:
+            raise ValueError("Two modes share an id.")
+        seen.add(mode["id"])
+        clean.append(mode)
+
+    with _lock:
+        write_json(modes_path(), {"version": 1, "modes": clean})
+    return copy.deepcopy(clean)
+
+
+def delete_mode(mode_id: str, move_to: str | None = None) -> None:
+    """Delete a mode; its chats either move to `move_to` or go with it."""
+    modes = load_modes()
+    ids = [m["id"] for m in modes]
+    if mode_id not in ids:
+        raise ValueError("Unknown mode.")
+    if len(modes) <= 1:
+        raise ValueError("Keep at least one mode.")
+    if move_to and (move_to == mode_id or move_to not in ids):
+        raise ValueError("Pick a different mode to move chats to.")
+
+    with _lock:
+        remaining = [m for m in modes if m["id"] != mode_id]
+        for i, m in enumerate(remaining):
+            m["order"] = i
+        write_json(modes_path(), {"version": 1, "modes": remaining})
+
+        kept = []
+        for entry in chat_index():
+            if entry.get("modeId") != mode_id:
+                kept.append(entry)
+                continue
+            cid = entry.get("id", "")
+            if move_to and valid_id(cid):
+                chat = read_json(chats_dir() / f"{cid}.json", None)
+                if isinstance(chat, dict):
+                    chat["modeId"] = move_to
+                    chat.pop("folderId", None)   # folders belong to a mode
+                    write_json(chats_dir() / f"{cid}.json", chat, private=True)
+                entry["modeId"] = move_to
+                entry.pop("folderId", None)
+                kept.append(entry)
+            else:
+                if valid_id(cid):
+                    try:
+                        (chats_dir() / f"{cid}.json").unlink()
+                    except FileNotFoundError:
+                        pass
+        write_json(index_path(), kept)
+
+
+def delete_folder(mode_id: str, folder_id: str) -> None:
+    """Drop a folder from a mode. Its chats go back to the plain list; no
+    chat is ever deleted with a folder."""
+    modes = load_modes()
+    mode = next((m for m in modes if m["id"] == mode_id), None)
+    if mode is None:
+        raise ValueError("Unknown mode.")
+    if not any(f["id"] == folder_id for f in mode["folders"]):
+        raise ValueError("Unknown folder.")
+
+    with _lock:
+        mode["folders"] = [f for f in mode["folders"] if f["id"] != folder_id]
+        write_json(modes_path(), {"version": 1, "modes": modes})
+
+        idx = chat_index()
+        changed = False
+        for entry in idx:
+            if entry.get("modeId") != mode_id or entry.get("folderId") != folder_id:
+                continue
+            cid = entry.get("id", "")
+            entry.pop("folderId", None)
+            changed = True
+            if not valid_id(cid):
+                continue
+            chat = read_json(chats_dir() / f"{cid}.json", None)
+            if isinstance(chat, dict):
+                chat.pop("folderId", None)
+                write_json(chats_dir() / f"{cid}.json", chat, private=True)
+        if changed:
+            write_json(index_path(), idx)
+
+
+def _assign_chat_modes(default_id: str) -> None:
+    """Chats without a mode (pre-modes data) belong to the first mode."""
+    with _lock:
+        idx = chat_index()
+        changed = False
+        for entry in idx:
+            if entry.get("modeId"):
+                continue
+            cid = entry.get("id", "")
+            if not valid_id(cid):
+                continue
+            chat = read_json(chats_dir() / f"{cid}.json", None)
+            if not isinstance(chat, dict):
+                continue
+            chat["modeId"] = default_id
+            write_json(chats_dir() / f"{cid}.json", chat, private=True)
+            entry["modeId"] = default_id
+            changed = True
+        if changed:
+            write_json(index_path(), idx)

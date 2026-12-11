@@ -8,7 +8,8 @@ travel to the browser.
 Routes
     GET  /                          chat.html
     GET  /fetch?url=…               page text (readability-lite)
-    GET  /search?q=…                SearXNG relay
+    GET  /search?q=…&lang=…         search: keyed provider first, SearXNG fallback
+    GET  /api/search-test?q=…       one query, reports which backend answered
     POST /v1/…                      local OpenAI-compatible model relay
     POST /proxy/anthropic/v1/messages      Claude relay, key added here
     POST /proxy/openai/v1/chat/completions OpenAI relay, key added here
@@ -19,6 +20,7 @@ Routes
     GET  /api/chats/<id>            one chat
     PUT  /api/chats/<id>            create or overwrite one chat
     DELETE /api/chats/<id>          delete one chat
+    DELETE /api/folders/<mode>/<f>  drop a folder, its chats go back to the list
     GET  /api/export                every chat, in the export format
 
 Run standalone for development:  python3 proxy.py
@@ -50,6 +52,20 @@ WRITE_HEADER = "X-Lilchat"
 
 MAX_BODY = 32 * 1024 * 1024          # a chat with very long pastes still fits
 CHUNK = 1024                          # stream granularity (same as before)
+
+# Upstreams. Module-level so tests can point them at a stub.
+ANTHROPIC_BASE = "https://api.anthropic.com"
+OPENAI_BASE = "https://api.openai.com"
+BRAVE_BASE = "https://api.search.brave.com"
+TAVILY_BASE = "https://api.tavily.com"
+SERPER_BASE = "https://google.serper.dev"
+
+SEARCH_TIMEOUT = 12                   # seconds per provider
+SEARCH_RESULTS = 5                    # results kept for the model's context
+
+MODELS_TTL = 30                       # seconds; only avoids repeat fetches while
+                                      # the mode editor is open. Nothing polls.
+_models_cache: dict = {}
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -125,6 +141,142 @@ def port_open(url: str, timeout: float = 0.5) -> bool:
             return True
     except OSError:
         return False
+
+
+# ── search backends ──────────────────────────────────────────────────────
+# One normalized shape for everything: {title, url, content}. The page and the
+# model's prompt builder don't care which backend answered.
+
+def region_parts(region: str):
+    """'en-US' -> ('US', 'en'); 'auto' or junk -> (None, None)."""
+    r = (region or "").strip()
+    if not r or r == "auto" or "-" not in r:
+        return None, None
+    lang, _, country = r.partition("-")
+    return (country.upper() or None), (lang.lower() or None)
+
+
+def _http_json(url: str, headers: dict, body=None, timeout: float = SEARCH_TIMEOUT):
+    """Tiny JSON client. Returns (data, error_message)."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    for k, v in headers.items():
+        req.add_header(k, v)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r), None
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        return None, (upstream_message(raw) or f"HTTP {e.code}")
+    except Exception as e:
+        host = urllib.parse.urlsplit(url).hostname or url
+        return None, f"{host} unreachable: {e}"
+
+
+def _clean_results(rows) -> list[dict]:
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("url") or "").strip()
+        title = str(r.get("title") or "").strip()
+        if not url.startswith("http") or not title:
+            continue
+        out.append({"title": title[:200], "url": url,
+                    "content": str(r.get("content") or "").strip()[:300]})
+        if len(out) >= SEARCH_RESULTS:
+            break
+    return out
+
+
+def provider_search(provider: str, key: str, query: str, region: str):
+    """Brave / Tavily / Serper. Returns (results, error).
+
+    Endpoints and response shapes are the ones documented in late 2026; the
+    Settings → Test search button is the quickest way to confirm a key and a
+    provider still agree.
+    """
+    country, lang = region_parts(region)
+
+    if provider == "brave":
+        qs = {"q": query, "count": str(SEARCH_RESULTS)}
+        if country:
+            qs["country"] = country
+        if lang:
+            qs["search_lang"] = lang
+        url = f"{BRAVE_BASE}/res/v1/web/search?" + urllib.parse.urlencode(qs)
+        data, err = _http_json(url, {"Accept": "application/json",
+                                     "X-Subscription-Token": key})
+        rows = ((data or {}).get("web") or {}).get("results") or []
+        results = _clean_results({"title": r.get("title"), "url": r.get("url"),
+                                  "content": r.get("description", "")} for r in rows)
+        return results, err
+
+    if provider == "tavily":
+        data, err = _http_json(f"{TAVILY_BASE}/search", {"Accept": "application/json"},
+                               {"api_key": key, "query": query,
+                                "max_results": SEARCH_RESULTS,
+                                "search_depth": "basic"})
+        results = _clean_results((data or {}).get("results") or [])
+        return results, err
+
+    if provider == "serper":
+        body = {"q": query, "num": SEARCH_RESULTS}
+        if country:
+            body["gl"] = country.lower()
+        if lang:
+            body["hl"] = lang
+        data, err = _http_json(f"{SERPER_BASE}/search",
+                               {"X-API-KEY": key, "Accept": "application/json"}, body)
+        rows = (data or {}).get("organic") or []
+        results = _clean_results({"title": r.get("title"), "url": r.get("link"),
+                                  "content": r.get("snippet", "")} for r in rows)
+        return results, err
+
+    return [], "unknown provider"
+
+
+def searx_search(base: str, query: str, region: str):
+    """SearXNG's JSON API. Returns (results, error)."""
+    qs = {"q": query, "format": "json"}
+    if region and region != "auto":
+        qs["language"] = region            # en-US, de-DE, … SearXNG accepts both
+    url = f"{base.rstrip('/')}/search?" + urllib.parse.urlencode(qs)
+    data, err = _http_json(url, {"Accept": "application/json"})
+    results = _clean_results((data or {}).get("results") or [])
+    return results, err
+
+
+def run_search(query: str, region: str = ""):
+    """Keyed provider first (if a key is saved), SearXNG second.
+
+    Returns (payload, error). payload = {results, backend, fallback}.
+    """
+    s = store.load_settings()
+    region = (region or s.get("searchRegion") or "en-US").strip()
+    provider = s.get("searchProvider", "none")
+    key = s.get("apiKeys", {}).get("search", "")
+    notes = []
+
+    if provider in ("brave", "tavily", "serper") and key:
+        results, err = provider_search(provider, key, query, region)
+        if results:
+            return {"results": results, "backend": provider, "fallback": False}, ""
+        notes.append(f"{provider}: {err or 'no results'}")
+
+    base = s.get("searxngUrl", "")
+    if not base:
+        notes.append("no SearXNG URL set (Settings → Search)")
+        return None, "; ".join(notes)
+
+    results, err = searx_search(base, query, region)
+    if results:
+        return {"results": results, "backend": "searxng",
+                "fallback": bool(notes)}, ""
+    notes.append(f"SearXNG: {err or 'no results'}")
+    return None, "; ".join(notes)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -249,6 +401,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_status()
         if path == "/api/settings":
             return self.get_settings()
+        if path == "/api/modes":
+            return self.list_modes()
+        if path == "/api/models":
+            return self.api_models(parsed)
+        if path == "/api/search-test":
+            return self.api_search_test(parsed)
         if path == "/api/chats":
             return self.list_chats()
         if path.startswith("/api/chats/"):
@@ -277,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/settings":
             return self.put_settings()
+        if parsed.path == "/api/modes":
+            return self.put_modes()
         if parsed.path.startswith("/api/chats/"):
             return self.put_chat(parsed.path[len("/api/chats/"):])
         self._err(404, "not found")
@@ -285,6 +445,18 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if not self._guard_write():
             return
+        if parsed.path.startswith("/api/modes/"):
+            return self.delete_mode(parsed.path[len("/api/modes/"):])
+        if parsed.path.startswith("/api/folders/"):
+            rest = parsed.path[len("/api/folders/"):]
+            mode_id, _, folder_id = rest.partition("/")
+            if not (store.valid_id(mode_id) and store.valid_id(folder_id)):
+                return self._err(400, "invalid folder id")
+            try:
+                store.delete_folder(mode_id, folder_id)
+            except ValueError as e:
+                return self._err(400, str(e))
+            return self._json(200, {"ok": True})
         if parsed.path.startswith("/api/chats/"):
             cid = parsed.path[len("/api/chats/"):]
             if not store.valid_id(cid):
@@ -328,14 +500,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(502, f"Fetch failed: {e}")
 
     def search(self, parsed):
-        base = store.load_settings().get("searxngUrl", "")
-        if not base:
-            return self._err(503, "SearXNG is not configured (Settings → Search).")
-        try:
-            with urllib.request.urlopen(base + self.path, timeout=15) as r:
-                self._send(200, r.read(), "application/json")
-        except Exception:
-            self._err(502, "SearXNG not reachable. Is it running?")
+        qs = urllib.parse.parse_qs(parsed.query)
+        query = (qs.get("q") or [""])[0].strip()
+        if not query:
+            return self._err(400, "missing q")
+        lang = (qs.get("lang") or [""])[0].strip()
+        payload, err = run_search(query, lang)
+        if payload is None:
+            return self._err(502, err or "search failed")
+        self._json(200, payload)
 
     # ── upstream relays ──────────────────────────────────────────────────
     def _relay_response(self, resp):
@@ -414,7 +587,8 @@ class Handler(BaseHTTPRequestHandler):
             "anthropic-version": self.headers.get("anthropic-version") or "2023-06-01",
             "Accept": "text/event-stream",
         }
-        resp, err = self._upstream("https://api.anthropic.com" + parsed.path, "POST", body, headers)
+        resp, err = self._upstream(ANTHROPIC_BASE + parsed.path[len("/proxy/anthropic"):],
+                                   "POST", body, headers)
         if err:
             code, payload, ctype = err
             return self._send(code, payload, ctype)
@@ -431,7 +605,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._err(413, str(e))
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
-        resp, err = self._upstream("https://api.openai.com" + parsed.path, "POST", body, headers)
+        resp, err = self._upstream(OPENAI_BASE + parsed.path[len("/proxy/openai"):],
+                                   "POST", body, headers)
         if err:
             code, payload, ctype = err
             return self._send(code, payload, ctype)
@@ -441,12 +616,21 @@ class Handler(BaseHTTPRequestHandler):
     # ── API: settings ────────────────────────────────────────────────────
     def api_status(self):
         s = store.load_settings()
+        provider = s.get("searchProvider", "none")
+        key_set = bool(s.get("apiKeys", {}).get("search"))
+        searx_ok = port_open(s.get("searxngUrl", ""))
         self._json(200, {
             "llm": port_open(s.get("llmBaseUrl", "")),
-            "searxng": port_open(s.get("searxngUrl", "")),
+            "searxng": searx_ok,
             "llmUrl": s.get("llmBaseUrl", ""),
             "searxngUrl": s.get("searxngUrl", ""),
             "searxngConfigured": bool(s.get("searxngUrl")),
+            "searchProvider": provider,
+            "searchKeySet": key_set,
+            # What would answer the next search, and whether it looks usable.
+            "searchBackend": provider if (provider != "none" and key_set) else
+                             ("searxng" if s.get("searxngUrl") else "none"),
+            "searchOk": key_set if provider != "none" else searx_ok,
         })
 
     def get_settings(self):
@@ -477,6 +661,15 @@ class Handler(BaseHTTPRequestHandler):
             if field in patch:
                 cur[field] = bool(patch[field])
 
+        if "searchRegion" in patch:
+            if patch["searchRegion"] not in store.SEARCH_REGIONS:
+                return self._err(400, "unknown region")
+            cur["searchRegion"] = patch["searchRegion"]
+        if "searchProvider" in patch:
+            if patch["searchProvider"] not in store.SEARCH_PROVIDERS:
+                return self._err(400, "unknown search provider")
+            cur["searchProvider"] = patch["searchProvider"]
+
         chat = patch.get("chat")
         if isinstance(chat, dict):
             if chat.get("provider") in ("lan", "claude", "openai"):
@@ -485,12 +678,21 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(chat.get(k), str):
                     cur["chat"][k] = chat[k]
 
+        ui = patch.get("ui")
+        if isinstance(ui, dict):
+            # last mode + whether the chat list was folded away
+            last = ui.get("lastMode")
+            if isinstance(last, str) or last is None:
+                cur["ui"]["lastMode"] = last
+            if "chatPanelCollapsed" in ui:
+                cur["ui"]["chatPanelCollapsed"] = bool(ui["chatPanelCollapsed"])
+
         keys = patch.get("apiKeys")
         if isinstance(keys, dict):
             # LAN devices can use the app but must not see or replace keys.
             if not self._is_local():
                 return self._err(403, "API keys cannot be changed from another device")
-            for name in ("claude", "openai"):
+            for name in ("claude", "openai", "search"):
                 if name not in keys:
                     continue
                 v = keys[name]
@@ -504,6 +706,60 @@ class Handler(BaseHTTPRequestHandler):
             **public_settings(saved, self._is_local()),
             "restartRequired": bool(saved.get("lanAccess")) != was_lan,
         })
+
+    # ── API: modes ───────────────────────────────────────────────────────
+    def list_modes(self):
+        self._json(200, {"modes": store.load_modes()})
+
+    def put_modes(self):
+        raw = self._json_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        modes = data.get("modes") if isinstance(data, dict) else data
+        if not isinstance(modes, list):
+            return self._err(400, "expected a list of modes")
+        try:
+            saved = store.save_modes(modes)
+        except ValueError as e:
+            return self._err(400, str(e))
+        self._json(200, {"modes": saved})
+
+    def delete_mode(self, mode_id):
+        raw = self._json_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        move_to = data.get("moveTo") if isinstance(data, dict) else None
+        try:
+            store.delete_mode(mode_id, move_to)
+        except ValueError as e:
+            return self._err(400, str(e))
+        self._json(200, {"ok": True})
+
+    # ── API: models ──────────────────────────────────────────────────────
+    def api_models(self, parsed):
+        provider = (urllib.parse.parse_qs(parsed.query).get("provider") or ["lan"])[0]
+        self._json(200, models_for(provider))
+
+    # ── API: search test ─────────────────────────────────────────────────
+    def api_search_test(self, parsed):
+        q = (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0].strip()[:200]
+        q = q or "latest news"
+        payload, err = run_search(q)
+        if payload is None:
+            return self._json(200, {"ok": False, "query": q, "backend": "", "count": 0,
+                                    "first": "", "error": err})
+        first = payload["results"][0]["title"] if payload["results"] else ""
+        self._json(200, {"ok": True, "query": q, "backend": payload["backend"],
+                         "fallback": bool(payload.get("fallback")),
+                         "count": len(payload["results"]), "first": first, "error": ""})
 
     # ── API: chats ───────────────────────────────────────────────────────
     def list_chats(self):
@@ -537,12 +793,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"chat": entry})
 
     def export_chats(self):
-        self._json(200, {
-            "format": "lilchat",
-            "version": 1,
-            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "chats": store.all_chats(),
-        })
+        self._json(200, export_payload())
 
     # ── logging ──────────────────────────────────────────────────────────
     def log_request(self, code="-", size="-"):
@@ -576,6 +827,107 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def export_payload() -> dict:
+    """Every chat plus the name of its mode and folder, so an export stays
+    readable and import can rebuild folders without ids."""
+    modes = store.load_modes()
+    names = {m["id"]: m.get("name", "") for m in modes}
+    folders = {m["id"]: {f["id"]: f["name"] for f in m.get("folders", [])} for m in modes}
+    chats = store.all_chats()
+    for chat in chats.values():
+        mid = chat.get("modeId", "")
+        chat["modeName"] = names.get(mid, "")
+        fid = chat.get("folderId")
+        chat["folderName"] = folders.get(mid, {}).get(fid, "") if fid else ""
+    return {
+        "format": "lilchat",
+        "version": 2,
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "chats": chats,
+    }
+
+
+def upstream_message(raw: str) -> str:
+    """Pull a human sentence out of whatever the provider returned."""
+    text = (raw or "").strip()
+    try:
+        j = json.loads(text)
+    except ValueError:
+        return text[:300]
+    if isinstance(j, dict):
+        err = j.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message") or err.get("type") or ""
+            return str(msg)[:300]
+        if isinstance(err, str):
+            return err[:300]
+        for k in ("message", "detail", "error_description"):
+            if isinstance(j.get(k), str) and j[k].strip():
+                return j[k].strip()[:300]
+    return text[:300]
+
+
+def _get_json(url: str, headers: dict, timeout: float = 6.0):
+    """GET + parse JSON. Returns (data, error_message)."""
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r), None
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        return None, (upstream_message(body) or f"HTTP {e.code}")
+    except Exception as e:
+        return None, f"{url} unreachable: {e}"
+
+
+def models_for(provider: str) -> dict:
+    """Model list straight from the provider, fetched with the server's key.
+
+    Cached for a few seconds only so opening the dropdown twice is cheap;
+    nothing runs in the background.
+    """
+    s = store.load_settings()
+    if provider == "claude":
+        key = s["apiKeys"].get("claude", "")
+        if not key:
+            return {"provider": provider, "models": [], "error": "No Claude API key saved."}
+        base = ANTHROPIC_BASE
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    elif provider == "openai":
+        key = s["apiKeys"].get("openai", "")
+        if not key:
+            return {"provider": provider, "models": [], "error": "No OpenAI API key saved."}
+        base = OPENAI_BASE
+        headers = {"Authorization": f"Bearer {key}"}
+    else:
+        key = ""
+        base = s.get("llmBaseUrl", "")
+        headers = {}
+        if not base:
+            return {"provider": provider, "models": [], "error": "No LLM server URL set."}
+
+    cache_key = (provider, base, key)
+    now = time.time()
+    hit = _models_cache.get(cache_key)
+    if hit and now - hit[0] < MODELS_TTL:
+        return hit[1]
+
+    data, err = _get_json(base.rstrip("/") + "/v1/models", headers)
+    if err is not None:
+        payload = {"provider": provider, "models": [], "error": err}
+    else:
+        rows = data.get("data") if isinstance(data, dict) else None
+        models = [m.get("id") for m in (rows or [])
+                  if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        payload = {
+            "provider": provider,
+            "models": models,
+            "error": "" if models else "The provider returned no models.",
+        }
+    _models_cache[cache_key] = (now, payload)
+    return payload
+
+
 # ── settings helpers ─────────────────────────────────────────────────────
 def settings_llm_url() -> str:
     return store.load_settings().get("llmBaseUrl", "")
@@ -592,7 +944,7 @@ def public_settings(s: dict, can_edit_keys: bool) -> dict:
     """The settings shape the browser sees: keys only as set/unset."""
     out = copy.deepcopy(s)
     keys = out.get("apiKeys", {})
-    out["apiKeys"] = {k: {"set": bool(keys.get(k))} for k in ("claude", "openai")}
+    out["apiKeys"] = {k: {"set": bool(keys.get(k))} for k in ("claude", "openai", "search")}
     out["canEditKeys"] = can_edit_keys
     ip = lan_ip()
     out["lanUrl"] = f"http://{ip}:{PORT}/" if ip else ""
