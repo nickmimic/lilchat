@@ -63,8 +63,14 @@ chat list; clicking the active mode folds the list away.
 - **Search** runs the mode's searches for every message and shows the cleaned
   query plus the result titles and domains above the answer.
 - **Thinking** hides itself for Claude, which has no equivalent switch.
+- **Skills** — attach `.md`/`.txt` files in the editor. The text is copied into
+  the mode, sent with every message under a one-line label, and counted in
+  tokens (~characters ÷ 4). Past ~2,000 tokens the editor warns: large prompts
+  slow local models and crowd out the conversation.
 - **Delete** asks whether the mode's chats move to another mode or go with it.
-- Built in: **Casual** and **Search** (the latter uses 512 max tokens).
+- Built in: **Casual**, **Search** (512 max tokens) and **Getting Started**, a
+  guide mode whose chat is display-only — nothing in it is ever sent to a
+  model. It can be deleted; Settings → Restore Getting Started brings it back.
 
 ### Chats and folders
 

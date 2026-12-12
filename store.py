@@ -151,7 +151,8 @@ def default_settings() -> dict:
         "chat": {"provider": "lan", "model": "", "systemPrompt": ""},
         "apiKeys": {"claude": "", "openai": "", "search": ""},
         "window": {"width": 1180, "height": 820, "x": None, "y": None},
-        "ui": {"lastMode": None, "chatPanelCollapsed": False},
+        "ui": {"lastMode": None, "lastChat": None, "chatPanelCollapsed": False,
+               "gettingStartedSeeded": False},
     }
 
 
@@ -360,6 +361,106 @@ MAX_MODES = 40
 MAX_FOLDERS = 30
 MAX_PROMPT = 200_000
 
+# ── Getting Started ──────────────────────────────────────────────────────
+# Seeded once, deletable, restorable from Settings. Every message is
+# `local: true`: it is displayed but never sent to a model.
+GETTING_STARTED_ID = "start"
+GETTING_STARTED_CHAT = "start-chat"
+
+GETTING_STARTED_MESSAGES = (
+    ("assistant",
+     "Welcome to lilchat. This chat is a guide, not a model conversation — nothing here is "
+     "sent anywhere. Delete this mode when you are done; Settings can bring it back."),
+    ("user", "What are modes?"),
+    ("assistant",
+     "A mode is a saved setup: which model answers, how long the answer may be, whether it "
+     "searches the web, and what instructions it gets. The left rail lists them."),
+    ("user", "What are the two sidebars?"),
+    ("assistant",
+     "The rail on the left is modes. Beside it is the chat list for the selected mode. Click "
+     "a mode to open it, click it again to fold the chat list away, drag it to reorder."),
+    ("user", "Which modes came with the app?"),
+    ("assistant",
+     "Casual (plain chat), Search (web search on, 512 max tokens, short answers) and this "
+     "guide. All of them can be edited or deleted."),
+    ("user", "How do I make my own?"),
+    ("assistant",
+     "**+ Add** in the rail. Give it a name, an emoji and a model. Later, **Edit** next to "
+     "the mode's name opens the same screen. Folders inside a mode group related chats."),
+    ("user", "System prompt or skill file?"),
+    ("assistant",
+     "The system prompt is a sentence or two of standing instruction — “keep answers brief”, "
+     "“answer in British English”. A skill file is a longer document (markdown or text) you "
+     "attach in the editor; its text is copied into the mode and sent with every message."),
+    ("user", "What's the token counter for?"),
+    ("assistant",
+     "Everything you attach is sent with every message, so a 9,000-token skill slows a local "
+     "model and eats its context. The editor shows the estimated size (characters ÷ 4) and "
+     "warns past about 2,000 tokens. Small is faster."),
+    ("user", "Where do model settings live?"),
+    ("assistant",
+     "Per mode: provider, model, max tokens, thinking. Max tokens caps the reply — 512 for "
+     "quick answers, more for long ones. Thinking is the local model's reasoning switch; "
+     "Claude has no equivalent, so the toggle hides there."),
+    ("user", "How does search work?"),
+    ("assistant",
+     "Turn it on in a mode and every message searches first. The note above the answer shows "
+     "the cleaned query and each result's domain, official sources first. Any message that "
+     "contains a link gets that page fetched and read, in every mode."),
+    ("user", "And the keys?"),
+    ("assistant",
+     "Settings at the bottom of the rail holds the LLM server URL (default "
+     "http://localhost:8086), the Claude and OpenAI keys, the search region and an optional "
+     "search API key. Model names come from the provider — pick one or type it."),
+    ("user", "Can I move chats in or out?"),
+    ("assistant",
+     "Settings → Chats: **Export all chats** writes one JSON file, **Import** reads a lilchat "
+     "export or a Claude.ai conversations.json and files everything into the mode you pick. "
+     "Folders travel with exports."),
+    ("user", "What about my other devices?"),
+    ("assistant",
+     "Settings → Network. With “Allow other devices on my network” on, open "
+     "http://<your-mac>:8889/ from a phone or another Mac. The keys stay on this Mac: another "
+     "device can chat but cannot read or change them."),
+    ("assistant",
+     "That's the tour. Pick a mode and start typing — or delete this one and use Settings → "
+     "Restore Getting Started if you want it back."),
+)
+
+
+def getting_started_mode(settings: dict) -> dict:
+    """Same provider/model as the migrated Casual mode, so it can answer if
+    someone types into it, but with no prompt or skills."""
+    chat = settings.get("chat") or {}
+    provider = chat.get("provider") if chat.get("provider") in MODE_PROVIDERS else "lan"
+    return {
+        "id": GETTING_STARTED_ID,
+        "name": "Getting Started",
+        "icon": "🧭",
+        "order": 0,
+        "provider": provider,
+        "model": (chat.get("model") or "").strip(),
+        "search": False,
+        "thinking": False,
+        "maxTokens": 1024,
+        "systemPrompt": "",
+        "skills": [],
+        "folders": [],
+    }
+
+
+def getting_started_chat(mode_id: str = GETTING_STARTED_ID) -> dict:
+    now = int(time.time() * 1000)
+    return {
+        "id": GETTING_STARTED_CHAT,
+        "modeId": mode_id,
+        "title": "Getting Started",
+        "createdAt": now,
+        "updatedAt": now,
+        "messages": [{"role": role, "content": text, "local": True}
+                     for role, text in GETTING_STARTED_MESSAGES],
+    }
+
 
 def default_modes(settings: dict) -> list[dict]:
     """First launch: carry the old global provider/model/prompt into Casual so
@@ -471,8 +572,47 @@ def load_modes() -> list[dict]:
         if not modes:
             modes = _create_default_modes()
 
+    _seed_getting_started(modes)
     _assign_chat_modes(modes[0]["id"])
     return copy.deepcopy(modes)
+
+
+def _seed_getting_started(modes: list[dict]) -> bool:
+    """Add the guide mode once per install, including for people upgrading
+    from a version that did not have it. Deleting it afterwards is final
+    until Settings → Restore Getting Started."""
+    s = load_settings()
+    if s["ui"].get("gettingStartedSeeded"):
+        return False
+
+    s["ui"]["gettingStartedSeeded"] = True
+    save_settings(s)
+
+    if any(m["id"] == GETTING_STARTED_ID for m in modes):
+        return False
+
+    mode = getting_started_mode(s)
+    mode["order"] = len(modes)
+    modes.append(mode)
+    with _lock:
+        write_json(modes_path(), {"version": 1, "modes": modes})
+        put_chat(getting_started_chat(mode["id"]))
+    return True
+
+
+def restore_getting_started() -> dict:
+    """Put the guide mode and its chat back, or refresh them."""
+    s = load_settings()
+    with _lock:
+        modes = load_modes()
+        mode = next((m for m in modes if m["id"] == GETTING_STARTED_ID), None)
+        if mode is None:
+            mode = getting_started_mode(s)
+            mode["order"] = len(modes)
+            modes.append(mode)
+            write_json(modes_path(), {"version": 1, "modes": modes})
+        put_chat(getting_started_chat(mode["id"]))
+    return {"modeId": GETTING_STARTED_ID, "chatId": GETTING_STARTED_CHAT}
 
 
 def save_modes(raw_modes: list) -> list[dict]:

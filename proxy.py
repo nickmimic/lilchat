@@ -16,6 +16,7 @@ Routes
     GET  /api/status                one-shot reachability check
     GET  /api/settings              settings (keys reported as set/unset)
     PUT  /api/settings              partial update
+    POST /api/getting-started       (re)create the guide mode and its chat
     GET  /api/chats                 chat index
     GET  /api/chats/<id>            one chat
     PUT  /api/chats/<id>            create or overwrite one chat
@@ -62,6 +63,18 @@ SERPER_BASE = "https://google.serper.dev"
 
 SEARCH_TIMEOUT = 12                   # seconds per provider
 SEARCH_RESULTS = 5                    # results kept for the model's context
+
+# Domains worth preferring when a blog and an official body answer the same
+# question: statistics offices, agencies, wire services, encyclopedias.
+# Suffix match, so bls.gov, census.gov and friends are covered by ".gov".
+AUTHORITATIVE_SUFFIXES = (".gov", ".gov.uk", ".gov.au", ".gov.ca", ".mil", ".edu")
+AUTHORITATIVE_HOSTS = {
+    "who.int", "un.org", "imf.org", "worldbank.org", "oecd.org", "europa.eu",
+    "ecb.europa.eu", "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk",
+    "nytimes.com", "ft.com", "wsj.com", "bloomberg.com", "theguardian.com",
+    "economist.com", "npr.org", "cnbc.com", "aljazeera.com", "cbc.ca",
+    "abc.net.au", "wikipedia.org", "britannica.com", "nature.com", "science.org",
+}
 
 MODELS_TTL = 30                       # seconds; only avoids repeat fetches while
                                       # the mode editor is open. Nothing polls.
@@ -185,10 +198,35 @@ def _clean_results(rows) -> list[dict]:
         if not url.startswith("http") or not title:
             continue
         out.append({"title": title[:200], "url": url,
-                    "content": str(r.get("content") or "").strip()[:300]})
+                    "content": str(r.get("content") or "").strip()[:300],
+                    "auth": is_authoritative(url)})
         if len(out) >= SEARCH_RESULTS:
             break
     return out
+
+
+def host_of_url(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def is_authoritative(url: str) -> bool:
+    host = host_of_url(url)
+    if not host:
+        return False
+    if any(host == s.lstrip(".") or host.endswith(s) for s in AUTHORITATIVE_SUFFIXES):
+        return True
+    return any(host == h or host.endswith("." + h) for h in AUTHORITATIVE_HOSTS)
+
+
+def rank_results(results: list[dict]) -> list[dict]:
+    """Official/known-good domains first, engine order otherwise.
+
+    sorted() is stable, so within each group the engine's own ranking survives.
+    """
+    return sorted(results, key=lambda r: 0 if r.get("auth") else 1)
 
 
 def provider_search(provider: str, key: str, query: str, region: str):
@@ -263,7 +301,8 @@ def run_search(query: str, region: str = ""):
     if provider in ("brave", "tavily", "serper") and key:
         results, err = provider_search(provider, key, query, region)
         if results:
-            return {"results": results, "backend": provider, "fallback": False}, ""
+            return {"results": rank_results(results), "backend": provider,
+                    "fallback": False}, ""
         notes.append(f"{provider}: {err or 'no results'}")
 
     base = s.get("searxngUrl", "")
@@ -273,7 +312,7 @@ def run_search(query: str, region: str = ""):
 
     results, err = searx_search(base, query, region)
     if results:
-        return {"results": results, "backend": "searxng",
+        return {"results": rank_results(results), "backend": "searxng",
                 "fallback": bool(notes)}, ""
     notes.append(f"SearXNG: {err or 'no results'}")
     return None, "; ".join(notes)
@@ -427,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.relay_anthropic(parsed)
         if parsed.path == "/proxy/openai/v1/chat/completions":
             return self.relay_openai(parsed)
+        if parsed.path == "/api/getting-started":
+            return self.restore_getting_started()
         self._err(404, "not found")
 
     def do_PUT(self):
@@ -680,10 +721,13 @@ class Handler(BaseHTTPRequestHandler):
 
         ui = patch.get("ui")
         if isinstance(ui, dict):
-            # last mode + whether the chat list was folded away
+            # last mode, last chat + whether the chat list was folded away
             last = ui.get("lastMode")
             if isinstance(last, str) or last is None:
                 cur["ui"]["lastMode"] = last
+            last_chat = ui.get("lastChat")
+            if isinstance(last_chat, str) or last_chat is None:
+                cur["ui"]["lastChat"] = last_chat
             if "chatPanelCollapsed" in ui:
                 cur["ui"]["chatPanelCollapsed"] = bool(ui["chatPanelCollapsed"])
 
@@ -760,6 +804,14 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "query": q, "backend": payload["backend"],
                          "fallback": bool(payload.get("fallback")),
                          "count": len(payload["results"]), "first": first, "error": ""})
+
+    # ── API: getting started ─────────────────────────────────────────────
+    def restore_getting_started(self):
+        try:
+            out = store.restore_getting_started()
+        except (OSError, ValueError) as e:
+            return self._err(500, str(e))
+        self._json(200, out)
 
     # ── API: chats ───────────────────────────────────────────────────────
     def list_chats(self):

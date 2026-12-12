@@ -547,10 +547,12 @@ body {
 .mode-name {
   font-size: 10px;
   line-height: 1.2;
-  max-width: 62px;
+  max-width: 64px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
 }
 
 #add-mode-btn {
@@ -838,8 +840,21 @@ body {
   min-width: 0;
 }
 .search-hit:hover .hit-title { color: var(--accent); text-decoration: underline; }
-.hit-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
-.hit-domain { color: var(--text-3); font-size: 10.5px; flex-shrink: 0; }
+.hit-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit-domain {
+  flex-shrink: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text-2);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.search-hit.auth .hit-domain { color: var(--accent); border-color: var(--accent); }
 
 /* ── Mode editor ─────────────────────────────────────────────────────── */
 #editor-overlay {
@@ -900,6 +915,34 @@ body {
 .hint-warn { color: #d97706; }
 .field-hint.ok { color: #16a34a; }
 .field-hint.err { color: var(--danger); }
+
+/* Skills attached to a mode */
+.skill-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.skill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface2);
+  font-size: 12px;
+}
+.skill-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-tokens { color: var(--text-3); font-size: 11px; flex-shrink: 0; }
+.skill-del {
+  width: 18px; height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.skill-del:hover { color: var(--danger); background: var(--surface); }
+.skill-empty { color: var(--text-3); font-size: 12px; padding: 2px 0; }
 .editor-danger { border-top: 1px solid var(--border); padding-top: 16px; }
 .danger-btn {
   padding: 7px 14px;
@@ -1071,6 +1114,18 @@ body {
         <textarea id="e-prompt" placeholder="e.g., Keep answers brief"></textarea>
       </div>
 
+      <div class="field">
+        <label class="field-label">Skills</label>
+        <span class="field-hint">Attached files are copied into this mode and sent with the system prompt on every message.</span>
+        <div id="e-skills" class="skill-list"></div>
+        <div class="btn-row">
+          <button class="small-btn" type="button" id="e-skill-browse">Browse…</button>
+          <span class="field-hint" id="e-skill-total"></span>
+        </div>
+        <input type="file" id="e-skill-file" accept=".md,.txt,text/markdown,text/plain" multiple hidden>
+        <div class="field-hint hint-warn" id="e-skill-warning" hidden></div>
+      </div>
+
       <div class="editor-danger" id="editor-danger">
         <button class="danger-btn" id="editor-delete">Delete this mode…</button>
       </div>
@@ -1179,6 +1234,9 @@ body {
         <button class="small-btn" id="export-chats">Export all chats</button>
         <button class="small-btn" id="import-chats">Import chats…</button>
         <input type="file" id="import-file" accept=".json,application/json" multiple hidden>
+      </div>
+      <div class="btn-row">
+        <button class="small-btn" id="restore-getting-started">Restore Getting Started</button>
       </div>
       <span class="field-hint">
         Import accepts a lilchat export or a Claude.ai data export (<code>conversations.json</code>),
@@ -1339,11 +1397,12 @@ function setPanelCollapsed(v) {
 async function saveUi() {
   if (settings) {
     settings.ui.lastMode = activeModeId;
+    settings.ui.lastChat = activeChatId;
     settings.ui.chatPanelCollapsed = panelCollapsed;
   }
   try {
     await apiWrite('/api/settings', 'PUT', {
-      ui: { lastMode: activeModeId, chatPanelCollapsed: panelCollapsed },
+      ui: { lastMode: activeModeId, lastChat: activeChatId, chatPanelCollapsed: panelCollapsed },
     });
   } catch { /* cosmetic; never block the UI on it */ }
 }
@@ -1692,6 +1751,7 @@ async function openChat(id) {
   activeChatId = id;
   renderChatList();
   renderMessages();
+  saveUi();
 }
 
 async function deleteChat(id) {
@@ -1713,6 +1773,7 @@ function newChat() {
   activeChatId = null;
   clearMessages();
   renderChatList();
+  saveUi();
   $('user-input').focus();
 }
 
@@ -1814,16 +1875,16 @@ function appendSearchNote(query, results, meta = {}) {
 
   results.forEach(r => {
     const a = document.createElement('a');
-    a.className = 'search-hit';
+    a.className = 'search-hit' + (r.auth ? ' auth' : '');
     a.href = r.url; a.target = '_blank'; a.rel = 'noopener';
-    a.title = r.title || r.url;
-    const title = document.createElement('span');
-    title.className = 'hit-title';
-    title.textContent = r.title || r.url;
+    a.title = (r.title || r.url) + (r.auth ? ' — official or major source' : '');
     const domain = document.createElement('span');
     domain.className = 'hit-domain';
     domain.textContent = domainOf(r.url);
-    a.append(title, domain);
+    const title = document.createElement('span');
+    title.className = 'hit-title';
+    title.textContent = r.title || r.url;
+    a.append(domain, title);
     box.appendChild(a);
   });
 
@@ -1970,6 +2031,7 @@ async function searchWeb(query) {
       title: r.title,
       url: r.url,
       content: (r.content || '').slice(0, 280),
+      auth: !!r.auth,
     })),
   };
 }
@@ -2007,7 +2069,7 @@ async function runSearch(original) {
     return null;
   }
 
-  const compact = results.map(r => ({ title: r.title, url: r.url }));
+  const compact = results.map(r => ({ title: r.title, url: r.url, auth: !!r.auth }));
   const unrelated = looksUnrelated(original, results);
   if (unrelated) meta.unrelated = true;
 
@@ -2076,8 +2138,18 @@ function buildFetchCtx(url, content, query, thinking) {
 }
 
 // ── Providers ─────────────────────────────────────────────────────────────
+// The system text is exactly what the user configured: the prompt, then each
+// attached skill under a one-line label. Nothing else is added.
 function systemText(mode) {
-  return (mode.systemPrompt || '').trim();
+  const parts = [];
+  const prompt = (mode.systemPrompt || '').trim();
+  if (prompt) parts.push(prompt);
+  for (const skill of mode.skills || []) {
+    const body = String(skill.content || '').trim();
+    if (!body) continue;
+    parts.push(`--- ${skill.name} ---\n${body}`);
+  }
+  return parts.join('\n\n');
 }
 
 async function upstreamError(resp) {
@@ -2264,6 +2336,54 @@ async function send() {
 }
 
 // ── Mode editor ───────────────────────────────────────────────────────────
+// Rough token estimate: English text averages ~4 characters per token. Good
+// enough to warn before a prompt gets expensive on a local model.
+const estTokens = text => Math.round(String(text || '').length / 4);
+const SKILL_WARN_TOKENS = 2000;
+const MAX_SKILL_CHARS = 200000;      // same cap the server enforces
+
+function skillTotalTokens(prompt, skills) {
+  return estTokens(prompt) + (skills || []).reduce((n, s) => n + estTokens(s.content), 0);
+}
+
+function renderSkillList() {
+  const box = $('e-skills');
+  const skills = (editorDraft && editorDraft.skills) || [];
+  box.innerHTML = '';
+  if (!skills.length) {
+    box.innerHTML = '<div class="skill-empty">No skill files attached.</div>';
+  }
+  skills.forEach((skill, i) => {
+    const row = document.createElement('div');
+    row.className = 'skill-row';
+    row.innerHTML = `
+      <span class="skill-name" title="${escHtml(skill.name)}">${escHtml(skill.name)}</span>
+      <span class="skill-tokens">~${estTokens(skill.content)} tokens</span>
+      <button class="skill-del" type="button" title="Remove this skill">✕</button>`;
+    row.querySelector('.skill-del').addEventListener('click', () => {
+      editorDraft.skills.splice(i, 1);
+      renderSkillList();
+    });
+    box.appendChild(row);
+  });
+  updateTokenTotal();
+}
+
+function updateTokenTotal() {
+  const prompt = $('e-prompt').value;
+  const skills = (editorDraft && editorDraft.skills) || [];
+  const total = skillTotalTokens(prompt, skills);
+  const label = $('e-skill-total');
+  label.textContent = `System prompt + skills: ~${total} token${total === 1 ? '' : 's'}`;
+  label.className = 'field-hint' + (total > SKILL_WARN_TOKENS ? ' hint-warn' : '');
+
+  const warn = $('e-skill-warning');
+  warn.hidden = total <= SKILL_WARN_TOKENS;
+  warn.textContent = total > SKILL_WARN_TOKENS
+    ? `About ${total} tokens are sent with every message. Large prompts slow local models down and leave less room for the conversation.`
+    : '';
+}
+
 function showManualModel(manual) {
   $('e-model-select').hidden = manual;
   $('e-model-text').hidden = !manual;
@@ -2342,6 +2462,7 @@ function openEditor(modeId) {
   $('e-thinking').checked = !!editorDraft.thinking;
   $('e-prompt').value = editorDraft.systemPrompt || '';
   $('editor-delete').style.display = editorIsNew ? 'none' : '';
+  renderSkillList();
   updateThinkingVisibility();
 
   $('editor-overlay').classList.add('open');
@@ -2906,6 +3027,20 @@ $('import-file').addEventListener('change', e => {
   e.target.value = '';
 });
 
+$('restore-getting-started').addEventListener('click', async () => {
+  try {
+    const out = await apiWrite('/api/getting-started', 'POST');
+    modes = (await apiGet('/api/modes')).modes;
+    chatIndex = (await apiGet('/api/chats')).chats;
+    renderRail();
+    closeSettings();
+    selectMode(out.modeId);
+    await openChat(out.chatId);
+  } catch (e) {
+    setImportStatus('Could not restore Getting Started: ' + e.message, true);
+  }
+});
+
 // ── Wiring ────────────────────────────────────────────────────────────────
 $('add-mode-btn').addEventListener('click', () => openEditor(null));
 $('banner-edit').addEventListener('click', () => openEditor(activeModeId));
@@ -2924,6 +3059,26 @@ $('e-provider').addEventListener('change', () => {
   updateThinkingVisibility();
   const current = ($('e-model-text').hidden ? $('e-model-select').value : $('e-model-text').value).trim();
   loadModels($('e-provider').value, current);
+});
+
+$('e-prompt').addEventListener('input', updateTokenTotal);
+
+$('e-skill-browse').addEventListener('click', () => $('e-skill-file').click());
+$('e-skill-file').addEventListener('change', async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!editorDraft) return;
+  for (const file of files) {
+    let text = '';
+    try { text = await file.text(); }
+    catch { continue; }
+    if (!text.trim()) continue;
+    const name = file.name.slice(0, 200);
+    // Re-attaching the same filename replaces it rather than duplicating.
+    editorDraft.skills = (editorDraft.skills || []).filter(s => s.name !== name);
+    editorDraft.skills.push({ name, content: text.slice(0, MAX_SKILL_CHARS) });
+  }
+  renderSkillList();
 });
 $('e-model-manual').addEventListener('click', () => {
   const manual = $('e-model-text').hidden;
@@ -2982,7 +3137,9 @@ async function init() {
   }
 
   const last = settings.ui && settings.ui.lastMode;
-  activeModeId = modes.some(m => m.id === last) ? last : (modes[0] && modes[0].id);
+  const startMode = modes.find(m => m.id === 'start');
+  activeModeId = modes.some(m => m.id === last) ? last
+    : (startMode ? startMode.id : (modes[0] && modes[0].id));
   panelCollapsed = !!(settings.ui && settings.ui.chatPanelCollapsed);
   $('chat-panel').classList.toggle('collapsed', panelCollapsed);
   $('panel-toggle').textContent = panelCollapsed ? '⟩' : '⟨';
@@ -2995,8 +3152,17 @@ async function init() {
   refreshStatus(false);
   autoResize();
 
+  // Reopen the chat you were last in; on a fresh install that is the guide.
+  const lastChat = settings.ui && settings.ui.lastChat;
+  if (lastChat && activeModeId && chatIndex.some(c => c.id === lastChat && c.modeId === activeModeId)) {
+    openChat(lastChat);
+  } else if (startMode && activeModeId === startMode.id
+             && chatIndex.some(c => c.id === 'start-chat')) {
+    openChat('start-chat');
+  }
+
   const mode = activeMode();
-  if (mode && !mode.model) openEditor(mode.id);
+  if (mode && !mode.model && mode.id !== 'start') openEditor(mode.id);
 }
 
 init();
