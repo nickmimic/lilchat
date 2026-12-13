@@ -22,6 +22,13 @@ import sys, webview
 print(f"building with Python {sys.version.split()[0]}, pywebview {getattr(webview, '__version__', '6.x')}")
 EOF
 
+# Nothing ships that fails its own tests.
+if ! ./run_tests.sh; then
+  echo
+  echo "Tests failed — refusing to build. Run ./run_tests.sh to see the details."
+  exit 1
+fi
+
 rm -rf build dist
 
 LILCHAT_BUNDLE_ID="$BUNDLE_ID" "$PY" -m PyInstaller --noconfirm --clean lilchat.spec

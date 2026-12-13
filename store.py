@@ -80,6 +80,11 @@ def searxng_log_path() -> Path:
 def ensure_layout() -> None:
     for p in (data_dir(), chats_dir(), logs_dir()):
         p.mkdir(parents=True, exist_ok=True)
+        # Chats are private: keep other accounts on the Mac out of the tree.
+        try:
+            os.chmod(p, 0o700)
+        except OSError:
+            pass
     # A pre-existing settings.json may have been created by another program
     # with default permissions; it holds API keys, so tighten it once.
     try:

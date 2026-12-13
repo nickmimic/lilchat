@@ -156,6 +156,41 @@ body {
 }
 #latest-btn:hover { color: var(--text); border-color: var(--accent); }
 
+/* One in-flight operation at a time: dims the window, swallows input, and
+   clears itself on success or failure. */
+#busy {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 8, 10, 0.5);
+  cursor: progress;
+}
+#busy.show { display: flex; }
+#busy .busy-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+#busy .busy-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: busy-spin 0.7s linear infinite;
+}
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+
 /* ── Messages ── */
 #messages {
   overflow-y: auto;
@@ -1399,6 +1434,83 @@ async function apiWrite(path, method, body) {
   return data;
 }
 
+// ── Timings ───────────────────────────────────────────────────────────────
+// Cheap, always-on instrumentation: every request's duration plus a few
+// marks, flushed to the app log after each navigation. This is how we find
+// out what a slow step is waiting on, without a devtools console.
+const netlog = [];
+const uiMarks = [];
+const rawFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const t0 = performance.now();
+  try {
+    const res = await rawFetch(input, init);
+    netlog.push({ url, ms: Math.round(performance.now() - t0), status: res.status });
+    return res;
+  } catch (e) {
+    netlog.push({ url, ms: Math.round(performance.now() - t0), status: 'ERR' });
+    throw e;
+  }
+};
+
+function mark(name) { uiMarks.push({ name, at: Math.round(performance.now()) }); }
+mark('js-start');
+
+function flushTiming(label) {
+  if (!netlog.length && !uiMarks.length) return;
+  const body = JSON.stringify({ label, ui: uiMarks.splice(0), net: netlog.splice(0) });
+  rawFetch('/api/timing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
+    body,
+    keepalive: true,
+  }).catch(() => {});
+}
+
+// ── Busy overlay ──────────────────────────────────────────────────────────
+// One operation at a time. The overlay dims the window, swallows clicks and
+// keys, and clears itself in a finally block so a failure never leaves the
+// app stuck behind a grey sheet.
+let busyDepth = 0;
+let busyKeyTrap = null;
+
+function busyOn(text) {
+  $('busy-text').textContent = text || 'Working…';
+  $('busy').classList.add('show');
+  if (!busyKeyTrap) {
+    busyKeyTrap = e => {
+      // System shortcuts (Cmd+Q, Cmd+Tab) still work: a hung operation must
+      // never trap the user in the window.
+      if (e.metaKey || e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('keydown', busyKeyTrap, true);
+    window.addEventListener('wheel', e => e.preventDefault(), { capture: true, passive: false });
+  }
+}
+
+function busyOff() {
+  $('busy').classList.remove('show');
+  if (busyKeyTrap) {
+    window.removeEventListener('keydown', busyKeyTrap, true);
+    busyKeyTrap = null;
+  }
+}
+
+async function withBusy(text, fn) {
+  if (busyDepth) return null;          // a second click while one runs is ignored
+  busyDepth++;
+  busyOn(text);
+  try {
+    return await fn();
+  } finally {
+    busyDepth--;
+    if (!busyDepth) busyOff();
+  }
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 const genId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1499,12 +1611,32 @@ function mostRecentChat(modeId) {
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
 }
 
+// SearXNG is started lazily. Opening a search-enabled mode warms it up in the
+// background, so the first search does not pay for the start; nothing here is
+// awaited and nothing polls.
+let searchWarmRequested = false;
+
+function warmSearch() {
+  if (searchWarmRequested || !settings) return;
+  if (!settings.autoStartSearxng || !settings.searxngUrl) return;
+  if (lastStatus && lastStatus.searxng) return;
+  searchWarmRequested = true;
+  fetch('/api/searxng-start', { method: 'POST', headers: { 'X-Lilchat': '1' } })
+    .then(r => r.json())
+    .then(d => { if (d && d.ok) mark('searxng-warm'); })
+    .catch(() => {});
+}
+
 function selectMode(id) {
+  mark('mode-click');
   activeModeId = id;
   renderRail();
   updateHeader();
   updateComposerHint();
   setPanelCollapsed(false);
+
+  const modeNow = modeById(id);
+  if (modeNow && modeNow.search) warmSearch();
 
   // A mode opens on its latest conversation; an empty mode opens a blank one.
   const recent = mostRecentChat(id);
@@ -1885,18 +2017,26 @@ async function openChat(id) {
   } catch (e) {
     return appendStatus('Could not open chat: ' + e.message, true);
   }
+  mark('chat-loaded');
   activeChatId = id;
   renderChatList();
   renderMessages();
+  mark('rendered');
   saveUi();
+  flushTiming('open-chat');
 }
 
 async function deleteChat(id) {
-  try {
-    await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'DELETE');
-  } catch (e) {
-    return appendStatus('Could not delete chat: ' + e.message, true);
-  }
+  const ok = await withBusy('Deleting…', async () => {
+    try {
+      await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'DELETE');
+      return true;
+    } catch (e) {
+      appendStatus('Could not delete chat: ' + e.message, true);
+      return false;
+    }
+  });
+  if (!ok) return;
   delete chats[id];
   chatIndex = chatIndex.filter(e => e.id !== id);
   if (activeChatId === id) {
@@ -2134,11 +2274,17 @@ function appendSearchNote(query, results, meta = {}, container = null) {
     const line = document.createElement('div');
     line.className = 'search-note-page';
     line.textContent = `Read ${meta.page.host} page (~${meta.page.tokens} tokens)`;
+    line.title = `${meta.page.url}\nkept the first ${READ_CHARS} characters as readable text`;
     box.appendChild(line);
   } else if (meta.pageError) {
     const line = document.createElement('div');
     line.className = 'search-note-page warn';
-    line.textContent = `Could not read the page (${meta.pageError})`;
+    // Older chats stored a plain string here; new ones store {text, urls}.
+    const pe = meta.pageError;
+    const detail = typeof pe === 'string' ? pe : (pe && pe.text) || 'the page could not be read';
+    const urls = (pe && Array.isArray(pe.urls)) ? pe.urls : [];
+    line.textContent = `Not read: ${detail} — snippets only`;
+    line.title = urls.length ? urls.join('\n') : 'the top result could not be read';
     box.appendChild(line);
   }
 
@@ -2378,34 +2524,77 @@ async function searchWeb(query) {
 }
 
 function buildSearchCtx(query, results, thinking) {
+  // Each result carries its own domain, so the model can weigh bls.gov over
+  // a blog without guessing from the URL path.
   const items = results.map((r, i) =>
-    `[${i+1}] ${r.title}\nURL: ${r.url}\n${r.content}`
+    `[${i+1}] ${domainOf(r.url)} — ${r.title}\nURL: ${r.url}\n${r.content}`
   ).join('\n\n');
   const tail = thinking ? '' : ' /no_think';
   return `The user asked: "${query}"\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2].${tail}`;
 }
 
 const READ_CHARS = 3000;    // about 750 tokens of page text
+const READ_ATTEMPTS = 2;    // one page, then one more from another domain
 
-// Fetch the best result's page so the model sees figures, not just snippets.
-async function readTopPage(results) {
-  const pick = results.find(r => r.auth) || results[0];
-  if (!pick) return {};
-  const host = domainOf(pick.url);
-  setSearchStatus(`Reading ${host}…`, 'busy');
-  try {
-    const text = String(await fetchUrl(pick.url) || '').trim();
-    if (text.length < 200) return { error: `${host}: no readable text` };
-    const cut = text.slice(0, READ_CHARS);
-    return { page: { host, url: pick.url, text: cut, tokens: Math.round(cut.length / 4) } };
-  } catch (e) {
-    return { error: `${host}: ${e.message}` };
+// Hosts that refused us this session: 401/403/429 won't change on a retry.
+const blockedHosts = new Map();
+
+function fetchReason(err) {
+  const m = String((err && err.message) || '').trim();
+  const code = m.match(/HTTP (\d{3})/);
+  if (code) {
+    const n = Number(code[1]);
+    if (n === 401 || n === 403) return { blocked: true, text: `blocked the request (HTTP ${n})` };
+    if (n === 429) return { blocked: true, text: `rate-limited the request (HTTP 429)` };
+    return { blocked: false, text: `returned HTTP ${n}` };
   }
+  if (/no readable text/i.test(m)) return { blocked: false, text: 'had no readable text' };
+  if (/^unreachable/i.test(m)) return { blocked: false, text: m.toLowerCase() };
+  return { blocked: false, text: m ? `could not be read (${m})` : 'could not be read' };
+}
+
+// Read the page of the most authoritative result, so the model sees figures
+// and not just snippets. At most two domains are tried; refusals are
+// remembered for the session so a blocked site is not hit again and again.
+async function readPage(results) {
+  const ordered = results.filter(r => r.auth).concat(results.filter(r => !r.auth));
+  const tried = [];
+  const failures = [];
+
+  for (const r of ordered) {
+    if (tried.length >= READ_ATTEMPTS) break;
+    const host = domainOf(r.url);
+    if (tried.includes(host)) continue;
+
+    if (blockedHosts.has(host)) {
+      failures.push({ host, url: r.url, text: blockedHosts.get(host) });
+      continue;
+    }
+    tried.push(host);
+
+    setSearchStatus(`Reading ${host}…`, 'busy');
+    try {
+      const text = String(await fetchUrl(r.url) || '').trim();
+      if (text.length < 200) {
+        failures.push({ host, url: r.url, text: 'had no readable text' });
+        continue;
+      }
+      const cut = text.slice(0, READ_CHARS);
+      return { page: { host, url: r.url, text: cut, tokens: Math.round(cut.length / 4) }, failures };
+    } catch (e) {
+      const why = fetchReason(e);
+      if (why.blocked) blockedHosts.set(host, why.text);
+      failures.push({ host, url: r.url, text: why.text });
+    }
+  }
+  return { page: null, failures };
 }
 
 async function runSearch(original) {
   const query = cleanSearchQuery(original);
-  setSearchStatus('Searching…', 'busy');
+  const warming = !!(settings && settings.autoStartSearxng && settings.searxngUrl)
+                  && !(lastStatus && lastStatus.searxng);
+  setSearchStatus(warming ? 'Starting search…' : 'Searching…', 'busy');
 
   let found;
   try {
@@ -2435,10 +2624,17 @@ async function runSearch(original) {
 
   let page = null;
   if (mode.readTop) {
-    const read = await readTopPage(results);
+    const read = await readPage(results);
     page = read.page || null;
-    if (page) meta.page = { host: page.host, tokens: page.tokens };
-    else if (read.error) meta.pageError = read.error;
+    if (page) {
+      meta.page = { host: page.host, tokens: page.tokens, url: page.url };
+    } else if (read.failures.length) {
+      // Say what actually happened: a 403 is not "no readable text".
+      meta.pageError = {
+        text: read.failures.map(f => `${f.host} ${f.text}`).join(' · '),
+        urls: read.failures.map(f => `${f.host} ${f.url}`),
+      };
+    }
   }
 
   appendSearchNote(query, compact, meta);
@@ -2467,7 +2663,7 @@ function rememberSearch(query, results, meta = {}) {
       unrelated: !!meta.unrelated,
       error: meta.error || '',
       page: meta.page || null,
-      pageError: meta.pageError || '',
+      pageError: meta.pageError || null,
     };
     persistChat(chat).catch(() => {});
   }
@@ -2494,15 +2690,15 @@ function extractUrl(text) {
   return m ? m[0] : null;
 }
 
+// Throws with the server's reason ("HTTP 403", "no readable text", …) so the
+// caller can tell the user why a page was not read.
 async function fetchUrl(url) {
-  try {
-    const resp = await fetch(`/fetch?url=${encodeURIComponent(url)}`);
-    if (!resp.ok) return null;
-    const text = await resp.text();
-    return text && text.length > 100 ? text : null;
-  } catch {
-    return null;
+  const resp = await fetch(`/fetch?url=${encodeURIComponent(url)}`);
+  if (!resp.ok) {
+    const why = (await resp.text().catch(() => '')).trim();
+    throw new Error(why || `HTTP ${resp.status}`);
   }
+  return resp.text();
 }
 
 function buildFetchCtx(url, content, query, thinking) {
@@ -2719,8 +2915,8 @@ async function send(textOverride) {
       } else {
         setSearchStatus('Could not read that page', 'warn', true);
       }
-    } catch {
-      setSearchStatus('Could not read that page', 'warn', true);
+    } catch (e) {
+      setSearchStatus(`Could not read that page (${String(e.message || 'unknown')})`, 'warn', true);
     }
   } else if (searchOn) {
     const r = await runSearch(text);
@@ -2962,14 +3158,20 @@ async function saveEditor() {
     ? [...modes, draft]
     : modes.map(m => (m.id === draft.id ? draft : m));
 
-  try {
-    modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
-  } catch (e) {
-    appendStatus('Could not save mode: ' + e.message, true);
-    return;
-  }
+  const saved = await withBusy('Saving…', async () => {
+    try {
+      return await apiWrite('/api/modes', 'PUT', { modes: list });
+    } catch (e) {
+      appendStatus('Could not save mode: ' + e.message, true);
+      return null;
+    }
+  });
+  if (!saved) return;
+  modes = saved.modes;
 
   closeEditor();
+  mark('mode-saved');
+  flushTiming('save-mode');
   if (editorIsNew) {
     selectMode(draft.id);
   } else {
@@ -3014,15 +3216,21 @@ async function deleteModeFromEditor() {
   const payload = {};
   if (count && !res.form['dlg-delete-chats']) payload.moveTo = res.form['dlg-target'];
 
-  try {
-    await apiWrite(`/api/modes/${encodeURIComponent(m.id)}`, 'DELETE', payload);
-  } catch (e) {
-    appendStatus('Could not delete mode: ' + e.message, true);
-    return;
-  }
+  const done = await withBusy('Deleting…', async () => {
+    try {
+      await apiWrite(`/api/modes/${encodeURIComponent(m.id)}`, 'DELETE', payload);
+      return true;
+    } catch (e) {
+      appendStatus('Could not delete mode: ' + e.message, true);
+      return false;
+    }
+  });
+  if (!done) return;
 
+  mark('mode-deleted');
   modes = (await apiGet('/api/modes')).modes;
   chatIndex = (await apiGet('/api/chats')).chats;
+  flushTiming('delete-mode');
   closeEditor();
 
   if (!modes.some(x => x.id === activeModeId)) {
@@ -3076,10 +3284,19 @@ function closeSettings() {
 
 let lastStatus = null;
 
+let statusBusy = false;
+
+// Never on a navigation path: callers fire this and forget it, and the chips
+// update whenever the answer arrives. A second call while one is in flight is
+// dropped, so a burst of focus events can't queue up checks.
 async function refreshStatus(forSettings) {
+  if (statusBusy) return;
+  statusBusy = true;
   let st = null;
   try { st = await apiGet('/api/status'); } catch {}
+  finally { statusBusy = false; }
   lastStatus = st;
+  mark('status-arrived');
   renderStatusChips(st);
   if (forSettings) {
     $('settings-status').textContent = st
@@ -3175,12 +3392,16 @@ $('save-settings').addEventListener('click', async () => {
   }
   if (Object.keys(keys).length) payload.apiKeys = keys;
 
-  try {
-    settings = await apiWrite('/api/settings', 'PUT', payload);
-  } catch (e) {
-    $('settings-status').textContent = 'Could not save: ' + e.message;
-    return;
-  }
+  const saved = await withBusy('Saving…', async () => {
+    try {
+      return await apiWrite('/api/settings', 'PUT', payload);
+    } catch (e) {
+      $('settings-status').textContent = 'Could not save: ' + e.message;
+      return null;
+    }
+  });
+  if (!saved) return;
+  settings = saved;
   const restart = settings.restartRequired;
   delete settings.restartRequired;
 
@@ -3403,6 +3624,7 @@ async function importChatFiles(files) {
   if (!target || target.action !== 'import') return;
   const modeId = target.form['dlg-import-mode'];
 
+  await withBusy('Importing…', async () => {
   let added = 0, dup = 0, skippedEmpty = 0;
   const labels = new Set();
   const seenIds = new Set(chatIndex.map(c => c.id));
@@ -3480,6 +3702,7 @@ async function importChatFiles(files) {
   if (dup) bits.push(`${dup} duplicate(s) skipped.`);
   if (skippedEmpty) bits.push(`${skippedEmpty} empty conversation(s) skipped.`);
   setImportStatus(bits.join(' '));
+  });
 }
 
 $('export-chats').addEventListener('click', exportChats);
@@ -3489,21 +3712,24 @@ $('import-file').addEventListener('change', e => {
   e.target.value = '';
 });
 
-$('restore-getting-started').addEventListener('click', async () => {
-  try {
-    const out = await apiWrite('/api/getting-started', 'POST');
-    modes = (await apiGet('/api/modes')).modes;
-    chatIndex = (await apiGet('/api/chats')).chats;
-    renderRail();
-    closeSettings();
-    selectMode(out.modeId);
-    await openChat(out.chatId);
-    if (out.refreshed === false) {
-      appendStatus('The saved Getting Started chat has your own messages, so it was left as it is.', false);
+$('restore-getting-started').addEventListener('click', () => {
+  withBusy('Restoring…', async () => {
+    try {
+      const out = await apiWrite('/api/getting-started', 'POST');
+      modes = (await apiGet('/api/modes')).modes;
+      chatIndex = (await apiGet('/api/chats')).chats;
+      renderRail();
+      closeSettings();
+      mark('restored');
+      selectMode(out.modeId);
+      await openChat(out.chatId);
+      if (out.refreshed === false) {
+        appendStatus('The saved Getting Started chat has your own messages, so it was left as it is.', false);
+      }
+    } catch (e) {
+      setImportStatus('Could not restore Getting Started: ' + e.message, true);
     }
-  } catch (e) {
-    setImportStatus('Could not restore Getting Started: ' + e.message, true);
-  }
+  });
 });
 
 // ── Wiring ────────────────────────────────────────────────────────────────
@@ -3614,6 +3840,7 @@ window.addEventListener('focus', () => refreshStatus(false));
 
 // ── Init ──────────────────────────────────────────────────────────────────
 async function init() {
+  mark('init-start');
   try {
     settings = await apiGet('/api/settings');
     const [m, c] = await Promise.all([apiGet('/api/modes'), apiGet('/api/chats')]);
@@ -3636,12 +3863,15 @@ async function init() {
   $('chat-panel').classList.toggle('collapsed', panelCollapsed);
   $('panel-toggle').textContent = panelCollapsed ? '⟩' : '⟨';
 
+  mark('data-loaded');
   renderRail();
   renderChatList();
   renderMessages();
   updateHeader();
   updateComposerHint();
-  refreshStatus(false);
+  mark('init-rendered');
+  // After the first paint, so a slow status check cannot delay the window.
+  requestAnimationFrame(() => refreshStatus(false));
   autoResize();
 
   // Reopen the chat you were last in. The tour is forced exactly once, on a
@@ -3657,11 +3887,17 @@ async function init() {
     saveUi();
   }
 
+  flushTiming('init');
+
   const mode = activeMode();
   if (mode && !mode.model && mode.id !== 'start') openEditor(mode.id);
 }
 
 init();
 </script>
+<div id="busy" role="status" aria-live="polite">
+  <div class="busy-box"><span class="busy-spin"></span><span id="busy-text">Working…</span></div>
+</div>
+
 </body>
 </html>

@@ -30,18 +30,22 @@ Run standalone for development:  python3 proxy.py
 from __future__ import annotations
 
 import copy
+import gzip
 import html
 import json
 import os
 import re
+import signal
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import searxng_manager
 import store
 
 PORT = 8889
@@ -62,6 +66,8 @@ TAVILY_BASE = "https://api.tavily.com"
 SERPER_BASE = "https://google.serper.dev"
 
 SEARCH_TIMEOUT = 12                   # seconds per provider
+MAX_FETCH_BYTES = 2_000_000            # a page, not a video
+MAX_FETCH_CHARS = 20_000               # the client keeps ~3,000 of it
 SEARCH_RESULTS = 5                    # results kept for the model's context
 
 # Domains worth preferring when a blog and an official body answer the same
@@ -80,11 +86,35 @@ MODELS_TTL = 30                       # seconds; only avoids repeat fetches whil
                                       # the mode editor is open. Nothing polls.
 _models_cache: dict = {}
 
-BROWSER_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.5",
-}
+BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
+def browser_headers(url: str) -> dict:
+    """Ordinary Chrome request headers.
+
+    Nothing here is a bypass: these are the headers Chrome itself sends when
+    you open a page, which is what a "read this page for me" feature should
+    look like. No cookies, no tokens, no clever casing.
+    """
+    parts = urllib.parse.urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}/" if parts.scheme and parts.netloc else ""
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+                   "image/avif,image/webp,*/*;q=0.8"),
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate",     # decoded below
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-User": "?1",
+        "Connection": "close",
+    }
+    if origin:
+        headers["Referer"] = origin          # as if you clicked through from the site
+    return headers
 
 
 def resource_path(name: str) -> str:
@@ -143,6 +173,9 @@ def host_of(url: str) -> tuple[str, int]:
     u = urllib.parse.urlsplit(url if "//" in url else "//" + url)
     port = u.port or (443 if u.scheme == "https" else 80)
     return (u.hostname or "localhost"), port
+
+
+_status_cache = (0.0, None)              # (when, payload)  — 2 s is enough
 
 
 def port_open(url: str, timeout: float = 0.5) -> bool:
@@ -227,6 +260,19 @@ def rank_results(results: list[dict]) -> list[dict]:
     sorted() is stable, so within each group the engine's own ranking survives.
     """
     return sorted(results, key=lambda r: 0 if r.get("auth") else 1)
+
+
+def choose_results(results: list[dict], per_domain: int = 2, total: int = 3) -> list[dict]:
+    """The handful of results worth sending to the model.
+
+    When at least two authoritative results exist, only those are sent: a
+    blog repeating last quarter's numbers is worse than no result, because
+    the model quotes it. Otherwise the general list pads it out.
+    """
+    ranked = rank_results(results)
+    auth = [r for r in ranked if r.get("auth")]
+    pool = auth if len(auth) >= 2 else ranked
+    return cap_per_domain(pool, per_domain)[:total]
 
 
 def cap_per_domain(results: list[dict], per_domain: int = 2) -> list[dict]:
@@ -314,7 +360,7 @@ def run_search(query: str, region: str = ""):
     if provider in ("brave", "tavily", "serper") and key:
         results, err = provider_search(provider, key, query, region)
         if results:
-            return {"results": cap_per_domain(rank_results(results)), "backend": provider,
+            return {"results": choose_results(results), "backend": provider,
                     "fallback": False}, ""
         notes.append(f"{provider}: {err or 'no results'}")
 
@@ -323,9 +369,21 @@ def run_search(query: str, region: str = ""):
         notes.append("no SearXNG URL set (Settings → Search)")
         return None, "; ".join(notes)
 
+    # Lazy start: SearXNG is not running until a search actually needs it. It
+    # stops itself after IDLE_SECONDS; an instance already listening (your own
+    # `searxng`, a development override) is used as-is and never stopped.
+    try:
+        import searxng_manager
+        ok, why = searxng_manager.ensure(s)
+        if not ok:
+            notes.append(f"SearXNG: {why}")
+            return None, "; ".join(notes)
+    except Exception as e:                      # never let this break search
+        print(f"lilchat: could not start SearXNG: {e}", flush=True)
+
     results, err = searx_search(base, query, region)
     if results:
-        return {"results": cap_per_domain(rank_results(results)), "backend": "searxng",
+        return {"results": choose_results(results), "backend": "searxng",
                 "fallback": bool(notes)}, ""
     notes.append(f"SearXNG: {err or 'no results'}")
     return None, "; ".join(notes)
@@ -481,6 +539,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.relay_openai(parsed)
         if parsed.path == "/api/getting-started":
             return self.restore_getting_started()
+        if parsed.path == "/api/timing":
+            return self.client_timing()
+        if parsed.path == "/api/searxng-start":
+            return self.start_searxng()
         self._err(404, "not found")
 
     def do_PUT(self):
@@ -538,20 +600,42 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── web helpers ──────────────────────────────────────────────────────
     def fetch_url(self, parsed):
+        """Plain readable text of a page, or an honest reason why not.
+
+        The reason matters: "no readable text" hid a 403 from bls.gov, which
+        is a completely different problem (and a different fix) from a page
+        that parsed to nothing.
+        """
         target = urllib.parse.parse_qs(parsed.query).get("url", [None])[0]
         if not target:
             return self._err(400, "missing url")
         try:
-            req = urllib.request.Request(target, headers=BROWSER_HEADERS)
+            req = urllib.request.Request(target, headers=browser_headers(target))
             with urllib.request.urlopen(req, timeout=10) as r:
-                raw = r.read().decode("utf-8", errors="ignore")
-            for tag in ("script", "style", "nav", "footer", "header"):
-                raw = re.sub(rf"<{tag}[\s\S]*?</{tag}>", "", raw, flags=re.I)
-            raw = re.sub(r"<[^>]+>", " ", raw)
-            text = re.sub(r"\s+", " ", html.unescape(raw)).strip()[:6000]
+                raw = r.read(MAX_FETCH_BYTES)
+                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                charset = r.headers.get_content_charset() or "utf-8"
+                body = raw.decode(charset, errors="ignore")
+            for tag in ("script", "style", "noscript", "nav", "footer", "header", "form"):
+                body = re.sub(rf"<{tag}[\s\S]*?</{tag}>", " ", body, flags=re.I)
+            body = re.sub(r"<(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>", "\n", body, flags=re.I)
+            body = re.sub(r"<[^>]+>", " ", body)
+            text = re.sub(r"[ \t\r\f\v]+", " ", html.unescape(body))
+            text = re.sub(r"\n\s*\n+", "\n", text).strip()[:MAX_FETCH_CHARS]
+            if len(text) < 80:
+                return self._send(502, "no readable text")
             self._send(200, text)
+        except urllib.error.HTTPError as e:
+            # The status is the story: 403 = the site refused us.
+            self.close_connection = True
+            self._send(502, f"HTTP {e.code}")
+        except urllib.error.URLError as e:
+            self.close_connection = True
+            self._send(502, f"unreachable ({e.reason})")
         except Exception as e:
-            self._send(502, f"Fetch failed: {e}")
+            self.close_connection = True
+            self._send(502, f"failed ({type(e).__name__})")
 
     def search(self, parsed):
         qs = urllib.parse.parse_qs(parsed.query)
@@ -669,12 +753,34 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── API: settings ────────────────────────────────────────────────────
     def api_status(self):
+        global _status_cache
         s = store.load_settings()
         provider = s.get("searchProvider", "none")
         key_set = bool(s.get("apiKeys", {}).get("search"))
-        searx_ok = port_open(s.get("searxngUrl", ""))
-        self._json(200, {
-            "llm": port_open(s.get("llmBaseUrl", "")),
+
+        # Two connects, in parallel: a model host on another machine that has
+        # gone to sleep must not add its timeout to the other check's.
+        now = time.time()
+        cached = _status_cache[1]
+        if cached and now - _status_cache[0] < 2 and cached.get("_for") == (
+                s.get("llmBaseUrl", ""), s.get("searxngUrl", "")):
+            return self._json(200, {k: v for k, v in cached.items() if k != "_for"})
+
+        results = {}
+
+        def probe(name, url):
+            results[name] = port_open(url)
+
+        threads = [threading.Thread(target=probe, args=(n, s.get(k, "")), daemon=True)
+                   for n, k in (("llm", "llmBaseUrl"), ("searxng", "searxngUrl"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=1.2)
+
+        searx_ok = bool(results.get("searxng"))
+        payload = {
+            "llm": bool(results.get("llm")),
             "searxng": searx_ok,
             "llmUrl": s.get("llmBaseUrl", ""),
             "searxngUrl": s.get("searxngUrl", ""),
@@ -685,7 +791,10 @@ class Handler(BaseHTTPRequestHandler):
             "searchBackend": provider if (provider != "none" and key_set) else
                              ("searxng" if s.get("searxngUrl") else "none"),
             "searchOk": key_set if provider != "none" else searx_ok,
-        })
+        }
+        _status_cache = (time.time(), {**payload, "_for": (
+            s.get("llmBaseUrl", ""), s.get("searxngUrl", ""))})
+        self._json(200, payload)
 
     def get_settings(self):
         self._json(200, public_settings(store.load_settings(), self._is_local()))
@@ -862,6 +971,51 @@ class Handler(BaseHTTPRequestHandler):
     def export_chats(self):
         self._json(200, export_payload())
 
+    def client_timing(self):
+        """Timings from the page, written to the app log.
+
+        The page cannot write files, and a slow step (a model host that is
+        asleep, a missing SearXNG) is invisible from the server side alone.
+        """
+        raw = self._json_body()
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        if not isinstance(data, dict):
+            return self._err(400, "expected a JSON object")
+        label = str(data.get("label") or "")[:40]
+        ui = data.get("ui") if isinstance(data.get("ui"), list) else []
+        net = data.get("net") if isinstance(data.get("net"), list) else []
+
+        parts = []
+        for item in ui[:20]:
+            if isinstance(item, dict):
+                parts.append(f"{str(item.get('name'))[:24]}@{item.get('at')}ms")
+        if parts:
+            print(f"timing {label or '-'}  ui: " + "  ".join(parts), flush=True)
+        if net:
+            slow = sorted((n for n in net if isinstance(n, dict)),
+                          key=lambda n: -float(n.get("ms") or 0))[:12]
+            print("timing " + (label or "-") + "  net: " + "  ".join(
+                f"{str(n.get('url'))[:44]}={n.get('ms')}ms/{n.get('status')}" for n in slow),
+                flush=True)
+        self._json(200, {"ok": True})
+
+    def start_searxng(self):
+        """Warm SearXNG up without waiting for a search.
+
+        The page calls this when a search-enabled mode is opened, so the first
+        search usually finds it already running. It answers either way; the
+        start happens here rather than in the request the page waits on.
+        """
+        try:
+            import searxng_manager
+            ok, why = searxng_manager.ensure(store.load_settings())
+        except Exception as e:                  # never 500 on this
+            return self._json(200, {"ok": False, "error": str(e)})
+        self._json(200, {"ok": ok, "error": "" if ok else why})
+
     # ── logging ──────────────────────────────────────────────────────────
     def log_request(self, code="-", size="-"):
         # self.command / self.path can be None when the request line itself
@@ -1034,6 +1188,15 @@ if __name__ == "__main__":
     print(f"  Data    : {store.data_dir()}")
     print(f"  UI file : {CHAT_HTML}" + ("" if os.path.exists(CHAT_HTML) else "   !! NOT FOUND"))
     print(flush=True)
+    # A development run keeps no daemon of its own: Ctrl+C or a plain SIGTERM
+    # stops what we started, instead of leaving SearXNG behind.
+    import atexit
+    atexit.register(searxng_manager.stop)
+    for _sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(_sig, lambda *_: sys.exit(0))
+        except (ValueError, OSError):
+            pass
     try:
         Server(("", PORT), Handler).serve_forever()
     except KeyboardInterrupt:

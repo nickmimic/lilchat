@@ -12,6 +12,8 @@ CDN scripts, nothing added to the model's context that you did not configure.
 | `proxy.py` | The server: serves the UI, relays LLM / search / page fetch, stores modes and chats under `/api/*` |
 | `store.py` | Atomic JSON storage in Application Support |
 | `chat.html` | The whole UI: mode sidebar, chat sidebar, composer, mode editor, settings |
+| `searxng_manager.py` | Starts SearXNG on the first search, stops it when idle |
+| `tests/`, `run_tests.sh` | The suites; `build_app.sh` refuses to build if any fail |
 | `lilchat.spec`, `build_app.sh` | Build `dist/lilchat.app` with PyInstaller |
 | `start.command` | Development launcher: server + your browser, no native window |
 | `SKILL.md` | Example skill file (skills arrive in the next phase) |
@@ -46,7 +48,25 @@ Rebuild after changing Python or the UI; `build_app.sh` wipes `build/` and
 ```
 
 starts `proxy.py` and opens `http://localhost:8889/` in your browser. Same
-server, same data, no window. `Ctrl+C` stops it.
+server, same data, no window. `Ctrl+C` stops it, and stops a SearXNG it started.
+
+Run the tests:
+
+```bash
+./run_tests.sh          # every suite, one line each, non-zero exit on failure
+```
+
+Every navigation and local write is timed and written to the app log as
+`timing open-chat  ui: mode-click@…  chat-loaded@…  rendered@…` plus the
+slowest requests of that step, so a slow click can be diagnosed from
+`~/Library/Logs/lilchat/lilchat.log` without devtools.
+
+`build_app.sh` runs them first and refuses to build when anything fails. The
+suites cover the security invariants (no CORS, foreign Host/Origin → 403,
+writes need `X-Lilchat`, `settings.json` 0600), the settings/modes/chats API,
+the search pipeline against stub providers, skills and the guide, and the lazy
+SearXNG start/stop. Nothing touches your real data: each suite gets a
+throwaway directory.
 
 ## Modes
 
@@ -63,13 +83,20 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
 - **Search** runs the mode's searches for every message and shows the cleaned
   query plus the result titles and domains above the answer. Official domains
   come first, with at most two results from any one site among the three sent
-  to the model.
+  to the model. When at least two authoritative results exist (`.gov`, wire
+  services, reference sites) only those are sent: a blog repeating last
+  quarter's numbers is worse than no result, because the model quotes it. Each
+  result in the prompt carries its domain (`[2] bls.gov — …`).
 - **Thinking** hides itself for Claude, which has no equivalent switch.
 - **Read the top result's page** — per mode, off by default except in **Search**.
   When on, lilchat fetches the best result for the query, keeps about 3,000
   characters of its text and adds it after the snippets, so figures are in the
-  prompt and not just the headline. The search note says which page was read,
-  and a failed fetch is reported there instead of being hidden.
+  prompt and not just the headline. The search note says which page was read
+  (`Read bls.gov page (~750 tokens)`). If the page cannot be read the note gives
+  the real reason and the URL — `Not read: bls.gov blocked the request (HTTP
+  403) — snippets only` — rather than "no readable text". A site that answers
+  401/403/429 is remembered for the session, and one more result from a
+  *different* domain is tried before falling back to snippets.
 - **Skills** — attach `.md`/`.txt` files in the editor. The text is copied into
   the mode, sent with every message under a one-line label, and counted in
   tokens (~characters ÷ 4). Past ~2,000 tokens the editor warns: large prompts
@@ -89,6 +116,11 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
 The chat sidebar lists only the active mode's chats. **Edit** beside the mode
 name (or the `Provider · model` text in the header) opens that mode in the
 editor; hovering a chat gives rename, move, delete.
+
+Saving, deleting, restoring and importing dim the window and block input until
+they finish ("Saving…", "Deleting…"), so a second click cannot start a second
+copy of the same operation. The overlay always clears, including on failure,
+and the error is shown in the chat.
 
 While a reply streams the view follows only while you are at the bottom;
 scrolling up stops it and shows a **Latest** button that jumps back and
@@ -111,7 +143,7 @@ most 20 drawn until you press “Show more”.
   searxng/settings.yml   written by lilchat: short engine list, JSON on
   searxng/secret_key     per-install SearXNG secret (0600)
 ~/Library/Logs/lilchat/
-  lilchat.log            server + startup log (the app has no terminal)
+  lilchat.log            server, startup and `timing …` lines (no terminal)
   searxng.log            only when lilchat started SearXNG itself
 ```
 
@@ -149,6 +181,19 @@ devices can use the full UI, but `/api/*` requests must come from the app's own
 origin, and requests from other machines get keys masked and cannot change them.
 macOS asks for local-network permission the first time; allow it if you want LAN
 access.
+
+## Search engine lifecycle
+
+SearXNG does not run at launch. It starts on the first search that needs it
+(or when you open a search-enabled mode, which warms it in the background) and
+stops itself after ten minutes without a search. On that first search the
+status line says **Starting search…**.
+
+- A SearXNG already listening on the configured port is used as-is and never
+  stopped by lilchat — that is the development override, e.g. run the system
+  `searxng` yourself and leave it up.
+- `LILCHAT_SEARXNG_IDLE=15` shortens the idle window (seconds) for testing.
+- The idle timer is one armed timer, re-armed per search — nothing polls.
 
 ## Quitting
 
