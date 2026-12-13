@@ -11,7 +11,7 @@ CDN scripts, nothing added to the model's context that you did not configure.
 | `app.py` | The desktop app: WKWebView window, port check, HTTP server thread, SearXNG lifecycle |
 | `proxy.py` | The server: serves the UI, relays LLM / search / page fetch, stores modes and chats under `/api/*` |
 | `store.py` | Atomic JSON storage in Application Support |
-| `chat.html` | The whole UI: mode rail, chat list, composer, mode editor, settings |
+| `chat.html` | The whole UI: mode sidebar, chat sidebar, composer, mode editor, settings |
 | `lilchat.spec`, `build_app.sh` | Build `dist/lilchat.app` with PyInstaller |
 | `start.command` | Development launcher: server + your browser, no native window |
 | `SKILL.md` | Example skill file (skills arrive in the next phase) |
@@ -50,8 +50,8 @@ server, same data, no window. `Ctrl+C` stops it.
 
 ## Modes
 
-The left rail lists modes. Clicking one selects it and slides out that mode's
-chat list; clicking the active mode folds the list away.
+The mode sidebar on the left lists modes. Clicking one opens its most recent
+chat in the chat sidebar; clicking the active mode folds that sidebar away.
 
 - **+ Add** creates a mode. Hover a mode for the pencil, or drag a mode up and
   down to reorder.
@@ -61,12 +61,19 @@ chat list; clicking the active mode folds the list away.
   server-side with the saved key). If detection fails the editor says why and
   lets you type an id instead.
 - **Search** runs the mode's searches for every message and shows the cleaned
-  query plus the result titles and domains above the answer.
+  query plus the result titles and domains above the answer. Official domains
+  come first, with at most two results from any one site among the three sent
+  to the model.
 - **Thinking** hides itself for Claude, which has no equivalent switch.
 - **Skills** — attach `.md`/`.txt` files in the editor. The text is copied into
   the mode, sent with every message under a one-line label, and counted in
   tokens (~characters ÷ 4). Past ~2,000 tokens the editor warns: large prompts
   slow local models and crowd out the conversation.
+- **Reply length** — every answer carries its token count (reported by the
+  model when it says, otherwise estimated) and, if the model hit the mode's
+  max tokens, a note with **Continue** that sends one more "Continue" turn.
+  The editor's optional “Tell the model its length limit” appends a single
+  sentence such as “Keep replies under about 614 words.”
 - **Delete** asks whether the mode's chats move to another mode or go with it.
 - Built in: **Casual**, **Search** (512 max tokens) and **Getting Started**, a
   guide mode whose chat is display-only — nothing in it is ever sent to a
@@ -74,7 +81,7 @@ chat list; clicking the active mode folds the list away.
 
 ### Chats and folders
 
-The second sidebar lists only the active mode's chats. **Edit** beside the mode
+The chat sidebar lists only the active mode's chats. **Edit** beside the mode
 name (or the `Provider · model` text in the header) opens that mode in the
 editor; hovering a chat gives rename, move, delete.
 

@@ -197,6 +197,77 @@ body {
 .bubble p:last-child { margin-bottom: 0; }
 .bubble strong { font-weight: 600; }
 .bubble em { font-style: italic; }
+.bubble ul { margin: 0.35em 0 0.5em; padding-left: 20px; }
+.bubble ol { margin: 0.35em 0 0.5em; padding-left: 20px; }
+.bubble li { margin: 0 0 2px; }
+.bubble blockquote {
+  margin: 0.4em 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+/* Reply meta: token count, truncation note */
+.msg-row.assistant { flex-direction: column; align-items: flex-start; }
+.msg-usage { font-size: 10.5px; color: var(--text-3); margin: 3px 0 0 2px; }
+.truncated-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0 2px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.continue-btn {
+  padding: 2px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 11px;
+  cursor: pointer;
+}
+.continue-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Guide closing callout + scroll-back */
+.callout {
+  max-width: 760px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.scroll-back {
+  width: 100%;
+  min-height: 46vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 0 8px;
+}
+.scroll-top-btn {
+  padding: 12px 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.scroll-top-btn:hover { color: var(--text); border-color: var(--accent); background: var(--surface2); }
+.wordlimit-preview {
+  font-size: 11.5px;
+  color: var(--text-3);
+  padding: 5px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  font-family: var(--font);
+}
 .bubble code {
   font-family: var(--mono);
   font-size: 0.87em;
@@ -499,7 +570,7 @@ body {
 .check-row small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
 #settings-status:empty { display: none; }
 
-/* ── Mode rail ───────────────────────────────────────────────────────── */
+/* ── Mode sidebar ────────────────────────────────────────────────────── */
 #rail {
   width: 78px;
   min-width: 78px;
@@ -993,7 +1064,7 @@ body {
 </head>
 <body>
 
-<!-- ── Mode rail ── -->
+<!-- ── Mode sidebar ── -->
 <div id="rail">
   <div id="rail-modes"></div>
   <button id="add-mode-btn" title="New mode">+ Add</button>
@@ -1006,7 +1077,7 @@ body {
   <div id="panel-head">
     <span id="panel-mode-name"></span>
     <button id="panel-edit" title="Edit this mode">Edit</button>
-    <button id="panel-toggle" title="Hide chat list">⟨</button>
+    <button id="panel-toggle" title="Hide chat sidebar">⟨</button>
   </div>
   <div id="panel-actions">
     <button id="new-chat-btn">+ New chat</button>
@@ -1089,6 +1160,14 @@ body {
       </div>
 
       <div class="field">
+        <label class="check-row">
+          <input type="checkbox" id="e-wordlimit">
+          <span>Tell the model its length limit<span class="field-hint"> — one sentence added to the system text</span></span>
+        </label>
+        <div class="wordlimit-preview" id="e-wordlimit-preview" hidden></div>
+      </div>
+
+      <div class="field">
         <label class="field-label">Model</label>
         <div class="model-row">
           <select id="e-model-select"></select>
@@ -1124,6 +1203,7 @@ body {
         </div>
         <input type="file" id="e-skill-file" accept=".md,.txt,text/markdown,text/plain" multiple hidden>
         <div class="field-hint hint-warn" id="e-skill-warning" hidden></div>
+        <div class="field-hint hint-warn" id="e-length-hint" hidden>Skills make replies longer; consider 2048 or more.</div>
       </div>
 
       <div class="editor-danger" id="editor-danger">
@@ -1322,7 +1402,7 @@ async function persistChat(chat) {
   return res.chat;
 }
 
-// ── Mode rail ─────────────────────────────────────────────────────────────
+// ── Mode sidebar ──────────────────────────────────────────────────────────
 function renderRail() {
   const box = $('rail-modes');
   box.innerHTML = '';
@@ -1376,15 +1456,30 @@ async function reorderMode(fromId, toId) {
   renderRail();
 }
 
+function mostRecentChat(modeId) {
+  return chatIndex
+    .filter(c => c.modeId === modeId)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+}
+
 function selectMode(id) {
   activeModeId = id;
-  activeChatId = null;
   renderRail();
-  renderChatList();
-  renderMessages();
   updateHeader();
   updateComposerHint();
   setPanelCollapsed(false);
+
+  // A mode opens on its latest conversation; an empty mode opens a blank one.
+  const recent = mostRecentChat(id);
+  if (recent) {
+    openChat(recent.id);
+  } else {
+    activeChatId = null;
+    renderChatList();
+    clearMessages();
+    saveUi();
+    $('user-input').focus();
+  }
 }
 
 function setPanelCollapsed(v) {
@@ -1402,7 +1497,12 @@ async function saveUi() {
   }
   try {
     await apiWrite('/api/settings', 'PUT', {
-      ui: { lastMode: activeModeId, lastChat: activeChatId, chatPanelCollapsed: panelCollapsed },
+      ui: {
+        lastMode: activeModeId,
+        lastChat: activeChatId,
+        chatPanelCollapsed: panelCollapsed,
+        guideShown: !!(settings && settings.ui.guideShown),
+      },
     });
   } catch { /* cosmetic; never block the UI on it */ }
 }
@@ -1806,7 +1906,9 @@ function renderMessages() {
   if (!chat || !chat.messages.length) { clearMessages(); return; }
 
   chat.messages.forEach(m => {
-    appendBubble(m.role, m.content, m.sources || []);
+    if (m.callout) { appendCallout(m); return; }
+    const bubble = appendBubble(m.role, m.content, m.sources || []);
+    if (m.role === 'assistant') decorateReply(bubble, m);
     if (m.search) appendSearchNote(m.search.query, m.search.results || [], m.search);
   });
   scrollBottom();
@@ -1832,19 +1934,79 @@ function appendBubble(role, content, sources = []) {
   return bubble;
 }
 
+// One chip per domain, pointing at the actual page that was cited.
 function appendSources(bubble, sources) {
   const s = document.createElement('div');
   s.className = 'sources';
+  const seen = new Set();
   sources.forEach(src => {
+    let host = src.url;
+    try { host = new URL(src.url).hostname; } catch {}
+    if (seen.has(host)) return;
+    seen.add(host);
     const a = document.createElement('a');
     a.className = 'source-chip';
     a.href = src.url; a.target = '_blank'; a.rel = 'noopener';
-    try { a.textContent = new URL(src.url).hostname; }
-    catch { a.textContent = src.url; }
+    a.textContent = host;
     a.title = src.title || src.url;
     s.appendChild(a);
   });
   bubble.appendChild(s);
+}
+
+function appendCallout(m) {
+  removeEmpty();
+  const row = document.createElement('div');
+  row.className = 'msg-row assistant';
+  const box = document.createElement('div');
+  box.className = 'callout';
+  box.textContent = m.content;
+  row.appendChild(box);
+
+  if (m.scrollTop) {
+    const block = document.createElement('div');
+    block.className = 'scroll-back';
+    const btn = document.createElement('button');
+    btn.className = 'scroll-top-btn';
+    btn.type = 'button';
+    btn.textContent = 'SCROLL TO TOP';
+    btn.addEventListener('click', () => {
+      $('messages').scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    block.appendChild(btn);
+    row.appendChild(block);
+  }
+
+  $('messages').appendChild(row);
+  scrollBottom();
+}
+
+// Token count and truncation note under an assistant reply.
+function decorateReply(bubble, m) {
+  if (!bubble) return;
+  const row = bubble.parentElement || bubble;
+
+  if (m && typeof m.tokens === 'number' && m.tokens > 0) {
+    const usage = document.createElement('div');
+    usage.className = 'msg-usage';
+    usage.textContent = `${m.tokensEstimated ? '~' : ''}${m.tokens} tokens`;
+    usage.title = m.tokensEstimated ? 'Estimated from the text' : 'Reported by the model';
+    row.appendChild(usage);
+  }
+
+  if (m && m.truncated) {
+    const note = document.createElement('div');
+    note.className = 'truncated-note';
+    const label = document.createElement('span');
+    label.textContent = `Stopped at the ${m.limitTokens || ''}-token limit`;
+    const btn = document.createElement('button');
+    btn.className = 'continue-btn';
+    btn.type = 'button';
+    btn.textContent = 'Continue';
+    btn.addEventListener('click', () => send('Continue'));
+    note.append(label, btn);
+    row.appendChild(note);
+  }
 }
 
 function appendSearchNote(query, results, meta = {}) {
@@ -1917,27 +2079,59 @@ function appendStatus(text, isError) {
 }
 
 // ── Markdown ──────────────────────────────────────────────────────────────
+// Small on purpose: code, headings, quotes, lists, bold/italic/strike, links.
+// Emphasis markers must sit against non-space characters, so a stray "*" or
+// "~~" in prose stays literal instead of turning into broken markup.
 function md(text) {
-  let h = text
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c.trimEnd()}</code></pre>`)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/^### (.+)$/gm,'<h3>$1</h3>')
-    .replace(/^## (.+)$/gm,'<h2>$1</h2>')
-    .replace(/^# (.+)$/gm,'<h1>$1</h1>')
-    .replace(/\*\*\*(.+?)\*\*\*/g,'<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g,'<em>$1</em>')
-    .replace(/^&gt; (.+)$/gm,'<blockquote>$1</blockquote>')
-    .replace(/^[\-\*] (.+)$/gm,'<li>$1</li>')
-    .replace(/^\d+\. (.+)$/gm,'<li>$1</li>')
-    .replace(/^---+$/gm,'<hr>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/\n\n/g,'</p><p>')
-    .replace(/\n/g,'<br>');
-  h = h.replace(/(<li>[\s\S]*?<\/li>)+/g, m => `<ul>${m}</ul>`);
-  if (!h.startsWith('<')) h = `<p>${h}</p>`;
-  return h;
+  const escape = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  const blocks = [];
+  let src = String(text == null ? '' : text).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push(`<pre><code>${escape(code.replace(/\n$/, ''))}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+
+  const codes = [];
+  src = escape(src).replace(/`([^`\n]+)`/g, (_, code) => {
+    codes.push(`<code>${code}</code>`);
+    return `\u0001${codes.length - 1}\u0001`;
+  });
+
+  src = src
+    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
+    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
+    .replace(/^# (.+)$/gm, '<h1>$1</h1>')
+    .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
+    .replace(/^\s*(?:---+|\*\*\*+)\s*$/gm, '<hr>')
+    .replace(/\*\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*\*/g, '<strong><em>$1</em></strong>')
+    .replace(/\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~(?=\S)([\s\S]+?)(?<=\S)~~/g, '<s>$1</s>')
+    .replace(/(^|[\s(])\*(?=\S)([^*\n]+?)(?<=\S)\*(?=$|[\s).,;:!?])/g, '$1<em>$2</em>')
+    .replace(/(^|[\s(])_(?=\S)([^_\n]+?)(?<=\S)_(?=$|[\s).,;:!?])/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+  // Bullets: "* ", "- " and "1." — grouped into one list, no line breaks between.
+  src = src
+    .replace(/^[ \t]*[*\-][ \t]+(.+)$/gm, '<li>$1</li>')
+    .replace(/^[ \t]*\d+[.)][ \t]+(.+)$/gm, '<li>$1</li>');
+  src = src.replace(/(?:<li>[\s\S]*?<\/li>[ \t]*(?:\n+[ \t]*(?=<li>))?)+/g,
+                    m => `<ul>${m.replace(/\n+[ \t]*/g, '')}</ul>`);
+
+  src = src.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
+
+  // A line break beside a block element is noise, and so is an empty paragraph.
+  src = src
+    .replace(/<br>\s*(<\/?(?:ul|li|blockquote|h[123]|hr|pre)[^>]*>)/g, '$1')
+    .replace(/(<\/?(?:ul|li|blockquote|h[123])[^>]*>|<hr>)\s*<br>/g, '$1')
+    .replace(/<p>\s*(<ul>|<h[123]>|<pre>|<blockquote>|<hr>)/g, '$1')
+    .replace(/(<\/ul>|<\/h[123]>|<\/pre>|<\/blockquote>)\s*<\/p>/g, '$1')
+    .replace(/<p>\s*<\/p>/g, '');
+
+  if (!/^\s*<(p|h[123]|ul|ol|pre|blockquote|hr)/.test(src)) src = `<p>${src}</p>`;
+
+  return src
+    .replace(/\u0001(\d+)\u0001/g, (_, i) => codes[i])
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
 }
 
 // ── Search ────────────────────────────────────────────────────────────────
@@ -2138,8 +2332,13 @@ function buildFetchCtx(url, content, query, thinking) {
 }
 
 // ── Providers ─────────────────────────────────────────────────────────────
+function wordBudget(maxTokens) {
+  return Math.max(1, Math.round((maxTokens || 1024) * 0.6));
+}
+
 // The system text is exactly what the user configured: the prompt, then each
-// attached skill under a one-line label. Nothing else is added.
+// attached skill under a one-line label, then — only if they ticked the box —
+// one sentence about the length budget.
 function systemText(mode) {
   const parts = [];
   const prompt = (mode.systemPrompt || '').trim();
@@ -2148,6 +2347,9 @@ function systemText(mode) {
     const body = String(skill.content || '').trim();
     if (!body) continue;
     parts.push(`--- ${skill.name} ---\n${body}`);
+  }
+  if (mode.wordLimit) {
+    parts.push(`Keep replies under about ${wordBudget(mode.maxTokens)} words.`);
   }
   return parts.join('\n\n');
 }
@@ -2167,6 +2369,10 @@ async function upstreamError(resp) {
   return msg ? `${msg} (HTTP ${resp.status})` : `HTTP ${resp.status}`;
 }
 
+// Some local servers reject request fields they don't know. Ask once for usage
+// reporting; if the server complains, stop asking for the rest of the session.
+let usageOptIn = null;
+
 async function callClaude(mode, messages, onChunk) {
   const body = { model: mode.model, max_tokens: mode.maxTokens || 1024, messages, stream: true };
   const sys = systemText(mode);
@@ -2178,39 +2384,59 @@ async function callClaude(mode, messages, onChunk) {
     body: JSON.stringify(body),
   });
   if (!resp.ok) throw new Error(await upstreamError(resp));
-  await streamSSE(resp, onChunk,
+  return streamSSE(resp, onChunk,
     evt => evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' ? evt.delta.text : null);
 }
 
 async function callOpenAICompat(mode, messages, onChunk, endpoint) {
   const sys = systemText(mode);
-  const body = {
-    model: mode.model,
-    messages: sys ? [{ role: 'system', content: sys }, ...messages] : messages,
-    stream: true,
-    max_tokens: mode.maxTokens || 1024,
-    temperature: 0.7,
-    top_p: 0.8,
+  const buildBody = () => {
+    const body = {
+      model: mode.model,
+      messages: sys ? [{ role: 'system', content: sys }, ...messages] : messages,
+      stream: true,
+      max_tokens: mode.maxTokens || 1024,
+      temperature: 0.7,
+      top_p: 0.8,
+    };
+    // Off = the local model's own thinking suppressor. OpenAI has no such
+    // parameter, so it is only sent to a local server.
+    if (!mode.thinking && endpoint.startsWith('/v1/')) {
+      body.chat_template_kwargs = { enable_thinking: false };
+    }
+    if (usageOptIn !== false) body.stream_options = { include_usage: true };
+    return body;
   };
-  // Off = the local model's own thinking suppressor. OpenAI has no such
-  // parameter, so it is only sent to a local server.
-  if (!mode.thinking && endpoint.startsWith('/v1/')) {
-    body.chat_template_kwargs = { enable_thinking: false };
-  }
 
-  const resp = await fetch(endpoint, {
+  const post = body => fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
   });
+
+  let resp = await post(buildBody());
+  if (!resp.ok && resp.status === 400 && usageOptIn !== false) {
+    const text = await resp.text().catch(() => '');
+    if (/stream_options|unknown|unexpect|extra/i.test(text)) {
+      usageOptIn = false;                 // this server does not take it
+      resp = await post(buildBody());
+    } else {
+      throw new Error(text ? `${text.slice(0, 200)} (HTTP ${resp.status})` : `HTTP ${resp.status}`);
+    }
+  }
   if (!resp.ok) throw new Error(await upstreamError(resp));
-  await streamSSE(resp, onChunk, evt => evt.choices?.[0]?.delta?.content || null);
+  return streamSSE(resp, onChunk, evt => evt.choices?.[0]?.delta?.content || null);
 }
 
+// Reads an SSE stream, forwards text chunks, and remembers how it ended:
+// finish_reason "length" (OpenAI-compatible) or stop_reason "max_tokens"
+// (Claude) both mean the reply was cut off by the token limit.
 async function streamSSE(resp, onChunk, extract) {
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  let finish = null;
+  let usage = null;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -2220,17 +2446,40 @@ async function streamSSE(resp, onChunk, extract) {
     for (const line of lines) {
       if (!line.startsWith('data: ')) continue;
       const data = line.slice(6).trim();
-      if (data === '[DONE]') return;
-      try { const chunk = extract(JSON.parse(data)); if (chunk) onChunk(chunk); } catch {}
+      if (data === '[DONE]') return { finish, usage };
+      let evt;
+      try { evt = JSON.parse(data); } catch { continue; }
+      const chunk = extract(evt);
+      if (chunk) onChunk(chunk);
+      finish = evt.choices?.[0]?.finish_reason || evt.delta?.stop_reason
+        || evt.stop_reason || finish;
+      if (evt.usage) usage = { ...(usage || {}), ...evt.usage };
+      if (evt.message?.usage) usage = { ...(usage || {}), ...evt.message.usage };
     }
   }
+  return { finish, usage };
 }
 
 // ── Send ──────────────────────────────────────────────────────────────────
-async function send() {
+function applyReplyMeta(msg, result, mode) {
+  const usage = result && result.usage;
+  const exact = usage ? (usage.completion_tokens ?? usage.output_tokens) : null;
+  const tokens = exact != null ? exact : Math.round(String(msg.content || '').length / 4);
+  if (tokens > 0) {
+    msg.tokens = tokens;
+    msg.tokensEstimated = exact == null;   // "~" only when we guessed
+  }
+  if (result && (result.finish === 'length' || result.finish === 'max_tokens')) {
+    msg.truncated = true;
+    msg.limitTokens = mode.maxTokens || 1024;
+  }
+}
+
+async function send(textOverride) {
   if (isStreaming) return;
   const input = $('user-input');
-  const text = input.value.trim();
+  const forced = typeof textOverride === 'string';
+  const text = (forced ? textOverride : input.value).trim();
   if (!text) return;
 
   const mode = activeMode();
@@ -2246,8 +2495,10 @@ async function send() {
   if (mode.provider === 'lan' && !settings.llmBaseUrl)
     return appendStatus('Add your LLM server URL in Settings.', true);
 
-  input.value = '';
-  autoResize();
+  if (!forced) {
+    input.value = '';
+    autoResize();
+  }
   isStreaming = true;
   $('send-btn').disabled = true;
   setSearchStatus('');
@@ -2316,18 +2567,23 @@ async function send() {
       scrollBottom();
     };
 
-    if (mode.provider === 'claude') await callClaude(mode, apiMsgs, onChunk);
-    else if (mode.provider === 'openai') await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
-    else await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions');
+    let result;
+    if (mode.provider === 'claude') result = await callClaude(mode, apiMsgs, onChunk);
+    else if (mode.provider === 'openai') result = await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
+    else result = await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions');
 
     hideTyping();
-    chat.messages.push({ role: 'assistant', content: full, sources });
+    const reply = { role: 'assistant', content: full, sources };
+    applyReplyMeta(reply, result, mode);
+    chat.messages.push(reply);
     await persistChat(chat);
+    if (bubble) decorateReply(bubble, reply);
   } catch (err) {
     hideTyping();
     appendStatus('Error: ' + err.message, true);
     chat.messages.pop();
     await persistChat(chat).catch(() => {});
+    refreshStatus(false);            // the server may have just gone away
   }
 
   isStreaming = false;
@@ -2382,6 +2638,23 @@ function updateTokenTotal() {
   warn.textContent = total > SKILL_WARN_TOKENS
     ? `About ${total} tokens are sent with every message. Large prompts slow local models down and leave less room for the conversation.`
     : '';
+  updateLengthHint();
+}
+
+// Skills widen the prompt and the answer; a small cap then cuts the reply.
+function updateLengthHint() {
+  const skills = (editorDraft && editorDraft.skills) || [];
+  const total = skillTotalTokens($('e-prompt').value, skills);
+  const maxTokens = parseInt($('e-maxtokens').value, 10) || 1024;
+  $('e-length-hint').hidden = !((skills.length > 0 || total > SKILL_WARN_TOKENS) && maxTokens < 2048);
+}
+
+function updateWordLimitPreview() {
+  const on = $('e-wordlimit').checked;
+  const box = $('e-wordlimit-preview');
+  box.hidden = !on;
+  const n = wordBudget(parseInt($('e-maxtokens').value, 10) || 1024);
+  box.textContent = on ? `Added to the system text: “Keep replies under about ${n} words.”` : '';
 }
 
 function showManualModel(manual) {
@@ -2462,8 +2735,11 @@ function openEditor(modeId) {
   $('e-thinking').checked = !!editorDraft.thinking;
   $('e-prompt').value = editorDraft.systemPrompt || '';
   $('editor-delete').style.display = editorIsNew ? 'none' : '';
+  $('e-wordlimit').checked = !!editorDraft.wordLimit;
   renderSkillList();
   updateThinkingVisibility();
+  updateWordLimitPreview();
+  updateLengthHint();
 
   $('editor-overlay').classList.add('open');
   loadModels(editorDraft.provider, editorDraft.model || '');
@@ -2487,7 +2763,6 @@ async function saveEditor() {
   const model = (picked || editorDraft.model || '').trim();
   const provider = $('e-provider').value;
   const maxTokens = Math.max(64, Math.min(32768, parseInt($('e-maxtokens').value, 10) || 1024));
-
   const draft = {
     ...editorDraft,
     name,
@@ -2498,6 +2773,7 @@ async function saveEditor() {
     thinking: provider === 'claude' ? false : $('e-thinking').checked,
     maxTokens,
     systemPrompt: $('e-prompt').value,
+    wordLimit: $('e-wordlimit').checked,
   };
   if (editorIsNew) draft.id = 'm' + genId();
 
@@ -2643,7 +2919,12 @@ function renderStatusChips(st) {
     const dot = document.createElement('span');
     dot.className = 'dot';
     b.append(dot, document.createTextNode(label));
-    b.addEventListener('click', () => showStatusDetail(which));
+    b.addEventListener('click', async () => {
+      // A chip click is also a status check: the model may have come up since
+      // the last look, or gone away.
+      await refreshStatus(false);
+      showStatusDetail(which);
+    });
     box.appendChild(b);
   };
 
@@ -3063,6 +3344,16 @@ $('e-provider').addEventListener('change', () => {
 
 $('e-prompt').addEventListener('input', updateTokenTotal);
 
+$('e-wordlimit').addEventListener('change', () => {
+  if (editorDraft) editorDraft.wordLimit = $('e-wordlimit').checked;
+  updateWordLimitPreview();
+});
+
+$('e-maxtokens').addEventListener('input', () => {
+  updateWordLimitPreview();
+  updateLengthHint();
+});
+
 $('e-skill-browse').addEventListener('click', () => $('e-skill-file').click());
 $('e-skill-file').addEventListener('change', async e => {
   const files = [...e.target.files];
@@ -3119,6 +3410,9 @@ $('user-input').addEventListener('keydown', e => {
 });
 $('send-btn').addEventListener('click', send);
 window.addEventListener('resize', autoResize);
+// Coming back to the window is a good moment to re-check the model and search,
+// without a timer: no polling while it sits in the background.
+window.addEventListener('focus', () => refreshStatus(false));
 
 // ── Init ──────────────────────────────────────────────────────────────────
 async function init() {
@@ -3152,13 +3446,17 @@ async function init() {
   refreshStatus(false);
   autoResize();
 
-  // Reopen the chat you were last in; on a fresh install that is the guide.
+  // Reopen the chat you were last in. The tour is forced exactly once, on a
+  // brand-new install; after that the flag in settings keeps it quiet.
   const lastChat = settings.ui && settings.ui.lastChat;
+  const guideShown = !!(settings.ui && settings.ui.guideShown);
   if (lastChat && activeModeId && chatIndex.some(c => c.id === lastChat && c.modeId === activeModeId)) {
     openChat(lastChat);
-  } else if (startMode && activeModeId === startMode.id
+  } else if (startMode && activeModeId === startMode.id && !guideShown
              && chatIndex.some(c => c.id === 'start-chat')) {
+    settings.ui.guideShown = true;
     openChat('start-chat');
+    saveUi();
   }
 
   const mode = activeMode();

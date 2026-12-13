@@ -152,7 +152,7 @@ def default_settings() -> dict:
         "apiKeys": {"claude": "", "openai": "", "search": ""},
         "window": {"width": 1180, "height": 820, "x": None, "y": None},
         "ui": {"lastMode": None, "lastChat": None, "chatPanelCollapsed": False,
-               "gettingStartedSeeded": False},
+               "gettingStartedSeeded": False, "guideShown": False},
     }
 
 
@@ -374,19 +374,21 @@ GETTING_STARTED_MESSAGES = (
     ("user", "What are modes?"),
     ("assistant",
      "A mode is a saved setup: which model answers, how long the answer may be, whether it "
-     "searches the web, and what instructions it gets. The left rail lists them."),
+     "searches the web, and what instructions it gets. The mode sidebar lists them."),
     ("user", "What are the two sidebars?"),
     ("assistant",
-     "The rail on the left is modes. Beside it is the chat list for the selected mode. Click "
-     "a mode to open it, click it again to fold the chat list away, drag it to reorder."),
+     "The mode sidebar on the left lists modes. Beside it, the chat sidebar lists "
+     "the chats of the selected mode. Click a mode to open its most recent chat, click "
+     "it again to fold the chat sidebar away, drag it to reorder."),
     ("user", "Which modes came with the app?"),
     ("assistant",
      "Casual (plain chat), Search (web search on, 512 max tokens, short answers) and this "
      "guide. All of them can be edited or deleted."),
     ("user", "How do I make my own?"),
     ("assistant",
-     "**+ Add** in the rail. Give it a name, an emoji and a model. Later, **Edit** next to "
-     "the mode's name opens the same screen. Folders inside a mode group related chats."),
+     "**+ Add** in the mode sidebar. Give it a name, an emoji and a model. Later, **Edit** "
+     "next to the mode's name opens the same screen. Folders inside a mode group related "
+     "chats."),
     ("user", "System prompt or skill file?"),
     ("assistant",
      "The system prompt is a sentence or two of standing instruction — “keep answers brief”, "
@@ -409,7 +411,7 @@ GETTING_STARTED_MESSAGES = (
      "contains a link gets that page fetched and read, in every mode."),
     ("user", "And the keys?"),
     ("assistant",
-     "Settings at the bottom of the rail holds the LLM server URL (default "
+     "Settings at the bottom of the mode sidebar holds the LLM server URL (default "
      "http://localhost:8086), the Claude and OpenAI keys, the search region and an optional "
      "search API key. Model names come from the provider — pick one or type it."),
     ("user", "Can I move chats in or out?"),
@@ -422,10 +424,12 @@ GETTING_STARTED_MESSAGES = (
      "Settings → Network. With “Allow other devices on my network” on, open "
      "http://<your-mac>:8889/ from a phone or another Mac. The keys stay on this Mac: another "
      "device can chat but cannot read or change them."),
-    ("assistant",
-     "That's the tour. Pick a mode and start typing — or delete this one and use Settings → "
-     "Restore Getting Started if you want it back."),
 )
+
+# Closing callout: rendered as a tinted block with a large "SCROLL TO TOP"
+# button under it, so the end of the tour is a real place, not a dead stop.
+GUIDE_CLOSING = ("That's the tour. Pick a mode and start typing, or delete this one and use "
+                 "Settings → Restore Getting Started if you want it back.")
 
 
 def getting_started_mode(settings: dict) -> dict:
@@ -451,14 +455,17 @@ def getting_started_mode(settings: dict) -> dict:
 
 def getting_started_chat(mode_id: str = GETTING_STARTED_ID) -> dict:
     now = int(time.time() * 1000)
+    messages = [{"role": role, "content": text, "local": True}
+                for role, text in GETTING_STARTED_MESSAGES]
+    messages.append({"role": "assistant", "content": GUIDE_CLOSING, "local": True,
+                     "callout": True, "scrollTop": True})
     return {
         "id": GETTING_STARTED_CHAT,
         "modeId": mode_id,
         "title": "Getting Started",
         "createdAt": now,
         "updatedAt": now,
-        "messages": [{"role": role, "content": text, "local": True}
-                     for role, text in GETTING_STARTED_MESSAGES],
+        "messages": messages,
     }
 
 
@@ -542,6 +549,9 @@ def normalize_mode(raw: dict, index: int) -> dict:
         "systemPrompt": str(raw.get("systemPrompt") or "")[:MAX_PROMPT],
         "skills": skills,
         "folders": normalize_folders(raw.get("folders")),
+        # Optional: one sentence appended to the system text telling the model
+        # its length budget. Off unless the user ticks it.
+        "wordLimit": bool(raw.get("wordLimit", False)),
     }
 
 

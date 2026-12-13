@@ -229,6 +229,19 @@ def rank_results(results: list[dict]) -> list[dict]:
     return sorted(results, key=lambda r: 0 if r.get("auth") else 1)
 
 
+def cap_per_domain(results: list[dict], per_domain: int = 2) -> list[dict]:
+    """At most N results from any one host, so the three sent to the model are
+    not three pages from the same site."""
+    out, seen = [], {}
+    for r in results:
+        host = host_of_url(r.get("url", ""))
+        if seen.get(host, 0) >= per_domain:
+            continue
+        seen[host] = seen.get(host, 0) + 1
+        out.append(r)
+    return out
+
+
 def provider_search(provider: str, key: str, query: str, region: str):
     """Brave / Tavily / Serper. Returns (results, error).
 
@@ -301,7 +314,7 @@ def run_search(query: str, region: str = ""):
     if provider in ("brave", "tavily", "serper") and key:
         results, err = provider_search(provider, key, query, region)
         if results:
-            return {"results": rank_results(results), "backend": provider,
+            return {"results": cap_per_domain(rank_results(results)), "backend": provider,
                     "fallback": False}, ""
         notes.append(f"{provider}: {err or 'no results'}")
 
@@ -312,7 +325,7 @@ def run_search(query: str, region: str = ""):
 
     results, err = searx_search(base, query, region)
     if results:
-        return {"results": rank_results(results), "backend": "searxng",
+        return {"results": cap_per_domain(rank_results(results)), "backend": "searxng",
                 "fallback": bool(notes)}, ""
     notes.append(f"SearXNG: {err or 'no results'}")
     return None, "; ".join(notes)
@@ -730,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
                 cur["ui"]["lastChat"] = last_chat
             if "chatPanelCollapsed" in ui:
                 cur["ui"]["chatPanelCollapsed"] = bool(ui["chatPanelCollapsed"])
+            if "guideShown" in ui:
+                cur["ui"]["guideShown"] = bool(ui["guideShown"])
 
         keys = patch.get("apiKeys")
         if isinstance(keys, dict):
