@@ -366,6 +366,10 @@ MAX_PROMPT = 200_000
 # `local: true`: it is displayed but never sent to a model.
 GETTING_STARTED_ID = "start"
 GETTING_STARTED_CHAT = "start-chat"
+# Bump when the guide's text changes; stored copies older than this are
+# refreshed on launch as long as nobody has talked to them.
+GUIDE_VERSION = 2
+_guide_checked = False
 
 GETTING_STARTED_MESSAGES = (
     ("assistant",
@@ -449,6 +453,7 @@ def getting_started_mode(settings: dict) -> dict:
         "maxTokens": 1024,
         "systemPrompt": "",
         "skills": [],
+        "readTop": False,
         "folders": [],
     }
 
@@ -465,6 +470,7 @@ def getting_started_chat(mode_id: str = GETTING_STARTED_ID) -> dict:
         "title": "Getting Started",
         "createdAt": now,
         "updatedAt": now,
+        "guideVersion": GUIDE_VERSION,
         "messages": messages,
     }
 
@@ -481,13 +487,13 @@ def default_modes(settings: dict) -> list[dict]:
             "id": "casual", "name": "Casual", "icon": "💬", "order": 0,
             "provider": provider, "model": model,
             "search": False, "thinking": False, "maxTokens": 1024,
-            "systemPrompt": prompt, "skills": [],
+            "systemPrompt": prompt, "skills": [], "readTop": False,
         },
         {
             "id": "search", "name": "Search", "icon": "🔎", "order": 1,
             "provider": provider, "model": model,
             "search": True, "thinking": False, "maxTokens": 512,
-            "systemPrompt": "", "skills": [],
+            "systemPrompt": "", "skills": [], "readTop": True,
         },
     ]
 
@@ -552,6 +558,10 @@ def normalize_mode(raw: dict, index: int) -> dict:
         # Optional: one sentence appended to the system text telling the model
         # its length budget. Off unless the user ticks it.
         "wordLimit": bool(raw.get("wordLimit", False)),
+        # Read the top search result's page (not just the snippet). On by
+        # default only for the built-in Search mode, including for installs
+        # that predate the option.
+        "readTop": bool(raw.get("readTop", mid == "search")),
     }
 
 
@@ -583,6 +593,7 @@ def load_modes() -> list[dict]:
             modes = _create_default_modes()
 
     _seed_getting_started(modes)
+    ensure_guide_current()
     _assign_chat_modes(modes[0]["id"])
     return copy.deepcopy(modes)
 
@@ -610,9 +621,47 @@ def _seed_getting_started(modes: list[dict]) -> bool:
     return True
 
 
+def _guide_is_untouched(chat) -> bool:
+    """True when every message is one lilchat put there itself."""
+    if not isinstance(chat, dict):
+        return False
+    messages = chat.get("messages") or []
+    return bool(messages) and all(m.get("local") for m in messages)
+
+
+def ensure_guide_current() -> bool:
+    """Refresh an older, untouched guide once per launch.
+
+    A guide chat someone has typed into keeps its messages forever; only a
+    pure copy of the tour is replaced.
+    """
+    global _guide_checked
+    if _guide_checked:
+        return False
+    _guide_checked = True
+
+    chat = get_chat(GETTING_STARTED_CHAT)
+    if not _guide_is_untouched(chat):
+        return False
+    try:
+        version = int(chat.get("guideVersion") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version >= GUIDE_VERSION:
+        return False
+
+    fresh = getting_started_chat(chat.get("modeId") or GETTING_STARTED_ID)
+    fresh["createdAt"] = chat.get("createdAt") or fresh["createdAt"]
+    put_chat(fresh)
+    return True
+
+
 def restore_getting_started() -> dict:
     """Put the guide mode and its chat back, or refresh them."""
+    global _guide_checked
+    _guide_checked = True          # we handle the refresh here
     s = load_settings()
+    refreshed = True
     with _lock:
         modes = load_modes()
         mode = next((m for m in modes if m["id"] == GETTING_STARTED_ID), None)
@@ -621,8 +670,19 @@ def restore_getting_started() -> dict:
             mode["order"] = len(modes)
             modes.append(mode)
             write_json(modes_path(), {"version": 1, "modes": modes})
-        put_chat(getting_started_chat(mode["id"]))
-    return {"modeId": GETTING_STARTED_ID, "chatId": GETTING_STARTED_CHAT}
+
+        existing = get_chat(GETTING_STARTED_CHAT)
+        if existing and not _guide_is_untouched(existing):
+            # Someone talked to this chat; a restore must not delete that.
+            refreshed = False
+        else:
+            fresh = getting_started_chat(mode["id"])
+            if existing and existing.get("createdAt"):
+                fresh["createdAt"] = existing["createdAt"]
+            put_chat(fresh)
+
+    return {"modeId": GETTING_STARTED_ID, "chatId": GETTING_STARTED_CHAT,
+            "refreshed": refreshed}
 
 
 def save_modes(raw_modes: list) -> list[dict]:

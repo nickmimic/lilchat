@@ -135,7 +135,26 @@ body {
   grid-template-rows: 1fr auto;
   overflow: hidden;
   min-width: 0;
+  position: relative;
 }
+
+/* Appears only when you're reading further up while a reply streams. */
+#latest-btn {
+  position: absolute;
+  right: 22px;
+  bottom: 96px;
+  z-index: 5;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+#latest-btn:hover { color: var(--text); border-color: var(--accent); }
 
 /* ── Messages ── */
 #messages {
@@ -144,7 +163,6 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  scroll-behavior: smooth;
 }
 #messages::-webkit-scrollbar { width: 5px; }
 #messages::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
@@ -297,6 +315,17 @@ body {
 .bubble blockquote { border-left: 3px solid var(--border-strong); padding-left: 12px; color: var(--text-2); margin: 0.5em 0; }
 .bubble a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .bubble hr { border: none; border-top: 1px solid var(--border); margin: 0.8em 0; }
+
+/* Tables stay inside the bubble and scroll sideways when they're wide. */
+.md-table { overflow-x: auto; margin: 0.5em 0; max-width: 100%; }
+.md-table table { border-collapse: collapse; font-size: 13px; }
+.md-table th, .md-table td {
+  border: 1px solid var(--border);
+  padding: 4px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-table th { background: var(--surface2); font-weight: 600; }
 
 /* sources */
 .sources { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -901,6 +930,8 @@ body {
 }
 .search-note-head { font-size: 11px; color: var(--text-3); margin-bottom: 2px; }
 .search-note-warn { font-size: 11px; color: var(--danger); margin-bottom: 2px; }
+.search-note-page { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+.search-note-page.warn { color: var(--danger); }
 .search-hit {
   display: flex;
   gap: 6px;
@@ -1108,6 +1139,8 @@ body {
     </div>
   </div>
 
+  <button id="latest-btn" type="button" hidden>Latest ↓</button>
+
   <div id="input-area">
     <div id="search-row">
       <span id="mode-search-hint"></span>
@@ -1181,6 +1214,10 @@ body {
         <label class="check-row">
           <input type="checkbox" id="e-search">
           <span>Search the web for every message</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="e-readtop">
+          <span>Read the top result's page<span class="field-hint"> — up to ~750 tokens of the page, not just the snippet</span></span>
         </label>
         <label class="check-row" id="e-thinking-row">
           <input type="checkbox" id="e-thinking">
@@ -1879,6 +1916,8 @@ function newChat() {
 
 function clearMessages() {
   const m = activeMode();
+  followBottom = true;
+  showLatest(false);
   $('messages').innerHTML = `
     <div id="empty-state">
       <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1889,9 +1928,43 @@ function clearMessages() {
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────
-function scrollBottom() {
+// Follow the stream only while the reader is at the bottom. Any scroll away
+// stops following until they come back or press "Latest".
+let followBottom = true;
+let suppressScrollUntil = 0;
+
+function nearBottom() {
   const m = $('messages');
-  m.scrollTo({ top: m.scrollHeight, behavior: 'smooth' });
+  return m.scrollHeight - m.scrollTop - m.clientHeight <= 80;
+}
+
+function showLatest(on) {
+  const btn = $('latest-btn');
+  if (btn) btn.hidden = !on;
+}
+
+// Programmatic jumps must not look like the reader scrolling away, so they
+// open a short window during which scroll events are ignored.
+function jumpToBottom(smooth = false) {
+  const m = $('messages');
+  suppressScrollUntil = performance.now() + (smooth ? 900 : 200);
+  if (smooth) m.scrollTo({ top: m.scrollHeight, behavior: 'smooth' });
+  else m.scrollTop = m.scrollHeight;
+}
+
+function scrollBottom() {
+  if (followBottom) jumpToBottom(false);
+}
+
+function paneScrolled() {
+  if (performance.now() < suppressScrollUntil) return;
+  if (nearBottom()) {
+    followBottom = true;
+    showLatest(false);
+  } else {
+    followBottom = false;
+    showLatest(true);
+  }
 }
 
 function removeEmpty() {
@@ -1905,16 +1978,21 @@ function renderMessages() {
   const chat = activeChatId ? chats[activeChatId] : null;
   if (!chat || !chat.messages.length) { clearMessages(); return; }
 
+  followBottom = true;
+  showLatest(false);
+  // Build off-screen, then attach once: one layout instead of one per message.
+  const frag = document.createDocumentFragment();
   chat.messages.forEach(m => {
-    if (m.callout) { appendCallout(m); return; }
-    const bubble = appendBubble(m.role, m.content, m.sources || []);
+    if (m.callout) { appendCallout(m, frag); return; }
+    const bubble = appendBubble(m.role, m.content, m.sources || [], frag);
     if (m.role === 'assistant') decorateReply(bubble, m);
-    if (m.search) appendSearchNote(m.search.query, m.search.results || [], m.search);
+    if (m.search) appendSearchNote(m.search.query, m.search.results || [], m.search, frag);
   });
-  scrollBottom();
+  msgs.appendChild(frag);
+  jumpToBottom(false);
 }
 
-function appendBubble(role, content, sources = []) {
+function appendBubble(role, content, sources = [], container = null) {
   removeEmpty();
   const row = document.createElement('div');
   row.className = `msg-row ${role}`;
@@ -1929,8 +2007,8 @@ function appendBubble(role, content, sources = []) {
   }
 
   row.appendChild(bubble);
-  $('messages').appendChild(row);
-  scrollBottom();
+  (container || $('messages')).appendChild(row);
+  if (!container) scrollBottom();
   return bubble;
 }
 
@@ -1954,7 +2032,7 @@ function appendSources(bubble, sources) {
   bubble.appendChild(s);
 }
 
-function appendCallout(m) {
+function appendCallout(m, container = null) {
   removeEmpty();
   const row = document.createElement('div');
   row.className = 'msg-row assistant';
@@ -1971,14 +2049,16 @@ function appendCallout(m) {
     btn.type = 'button';
     btn.textContent = 'SCROLL TO TOP';
     btn.addEventListener('click', () => {
+      followBottom = false;
+      showLatest(true);
       $('messages').scrollTo({ top: 0, behavior: 'smooth' });
     });
     block.appendChild(btn);
     row.appendChild(block);
   }
 
-  $('messages').appendChild(row);
-  scrollBottom();
+  (container || $('messages')).appendChild(row);
+  if (!container) scrollBottom();
 }
 
 // Token count and truncation note under an assistant reply.
@@ -2009,7 +2089,7 @@ function decorateReply(bubble, m) {
   }
 }
 
-function appendSearchNote(query, results, meta = {}) {
+function appendSearchNote(query, results, meta = {}, container = null) {
   removeEmpty();
   const row = document.createElement('div');
   row.className = 'msg-row searchnote';
@@ -2050,9 +2130,21 @@ function appendSearchNote(query, results, meta = {}) {
     box.appendChild(a);
   });
 
+  if (meta.page) {
+    const line = document.createElement('div');
+    line.className = 'search-note-page';
+    line.textContent = `Read ${meta.page.host} page (~${meta.page.tokens} tokens)`;
+    box.appendChild(line);
+  } else if (meta.pageError) {
+    const line = document.createElement('div');
+    line.className = 'search-note-page warn';
+    line.textContent = `Could not read the page (${meta.pageError})`;
+    box.appendChild(line);
+  }
+
   row.appendChild(box);
-  $('messages').appendChild(row);
-  scrollBottom();
+  (container || $('messages')).appendChild(row);
+  if (!container) scrollBottom();
 }
 
 function showTyping() {
@@ -2079,59 +2171,113 @@ function appendStatus(text, isError) {
 }
 
 // ── Markdown ──────────────────────────────────────────────────────────────
-// Small on purpose: code, headings, quotes, lists, bold/italic/strike, links.
-// Emphasis markers must sit against non-space characters, so a stray "*" or
-// "~~" in prose stays literal instead of turning into broken markup.
-function md(text) {
-  const escape = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// A small block parser: code fences, tables, headings, quotes, rules, lists,
+// paragraphs; emphasis and links are inline. No library, no nesting games.
+// Emphasis markers must sit against non-space characters, so a stray "*"
+// stays a character instead of becoming broken markup.
+const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  const blocks = [];
-  let src = String(text == null ? '' : text).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
-    blocks.push(`<pre><code>${escape(code.replace(/\n$/, ''))}</code></pre>`);
-    return `\u0000${blocks.length - 1}\u0000`;
-  });
-
+function mdInline(s) {
   const codes = [];
-  src = escape(src).replace(/`([^`\n]+)`/g, (_, code) => {
+  let t = escapeHtml(s).replace(/`([^`\n]+)`/g, (_, code) => {
     codes.push(`<code>${code}</code>`);
     return `\u0001${codes.length - 1}\u0001`;
   });
-
-  src = src
-    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-    .replace(/^# (.+)$/gm, '<h1>$1</h1>')
-    .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
-    .replace(/^\s*(?:---+|\*\*\*+)\s*$/gm, '<hr>')
+  t = t
     .replace(/\*\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*\*/g, '<strong><em>$1</em></strong>')
     .replace(/\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(?=\S)([\s\S]+?)(?<=\S)~~/g, '<s>$1</s>')
     .replace(/(^|[\s(])\*(?=\S)([^*\n]+?)(?<=\S)\*(?=$|[\s).,;:!?])/g, '$1<em>$2</em>')
     .replace(/(^|[\s(])_(?=\S)([^_\n]+?)(?<=\S)_(?=$|[\s).,;:!?])/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+             '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return t.replace(/\u0001(\d+)\u0001/g, (_, n) => codes[n]);
+}
 
-  // Bullets: "* ", "- " and "1." — grouped into one list, no line breaks between.
-  src = src
-    .replace(/^[ \t]*[*\-][ \t]+(.+)$/gm, '<li>$1</li>')
-    .replace(/^[ \t]*\d+[.)][ \t]+(.+)$/gm, '<li>$1</li>');
-  src = src.replace(/(?:<li>[\s\S]*?<\/li>[ \t]*(?:\n+[ \t]*(?=<li>))?)+/g,
-                    m => `<ul>${m.replace(/\n+[ \t]*/g, '')}</ul>`);
+function md(src) {
+  const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
 
-  src = src.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
+  const isHr = s => /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(s);
+  const isSep = s => /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(s);
+  const isItem = s => /^\s*(?:[*\-]\s+|\d+[.)]\s+)/.test(s);
+  const cells = s => {
+    let t = s.trim();
+    if (t.startsWith('|')) t = t.slice(1);
+    if (t.endsWith('|')) t = t.slice(0, -1);
+    return t.split('|').map(c => c.trim());
+  };
 
-  // A line break beside a block element is noise, and so is an empty paragraph.
-  src = src
-    .replace(/<br>\s*(<\/?(?:ul|li|blockquote|h[123]|hr|pre)[^>]*>)/g, '$1')
-    .replace(/(<\/?(?:ul|li|blockquote|h[123])[^>]*>|<hr>)\s*<br>/g, '$1')
-    .replace(/<p>\s*(<ul>|<h[123]>|<pre>|<blockquote>|<hr>)/g, '$1')
-    .replace(/(<\/ul>|<\/h[123]>|<\/pre>|<\/blockquote>)\s*<\/p>/g, '$1')
-    .replace(/<p>\s*<\/p>/g, '');
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
 
-  if (!/^\s*<(p|h[123]|ul|ol|pre|blockquote|hr)/.test(src)) src = `<p>${src}</p>`;
+    if (/^\s*```/.test(line)) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;                                        // closing fence
+      out.push(`<pre><code>${escapeHtml(buf.join('\n'))}</code></pre>`);
+      continue;
+    }
 
-  return src
-    .replace(/\u0001(\d+)\u0001/g, (_, i) => codes[i])
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
+    // Table: a header row followed by a separator with optional alignment.
+    if (line.includes('|') && i + 1 < lines.length && isSep(lines[i + 1])) {
+      const head = cells(line);
+      const align = cells(lines[i + 1]).map(c => {
+        const l = c.startsWith(':'), r = c.endsWith(':');
+        return l && r ? 'center' : r ? 'right' : l ? 'left' : '';
+      });
+      i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) body.push(cells(lines[i++]));
+      const attr = k => (align[k] ? ` style="text-align:${align[k]}"` : '');
+      const th = head.map((c, k) => `<th${attr(k)}>${mdInline(c)}</th>`).join('');
+      const tr = body.map(r => `<tr>${r.map((c, k) => `<td${attr(k)}>${mdInline(c)}</td>`).join('')}</tr>`).join('');
+      out.push(`<div class="md-table"><table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table></div>`);
+      continue;
+    }
+
+    const head = line.match(/^(#{1,3})\s+(.*)$/);
+    if (head) { out.push(`<h${head[1].length}>${mdInline(head[2])}</h${head[1].length}>`); i++; continue; }
+
+    if (isHr(line)) { out.push('<hr>'); i++; continue; }
+
+    if (/^\s*>/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) {
+        buf.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      out.push(`<blockquote>${buf.map(mdInline).join('<br>')}</blockquote>`);
+      continue;
+    }
+
+    if (isItem(line)) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line);
+      const items = [];
+      while (i < lines.length && isItem(lines[i])) {
+        items.push(mdInline(lines[i].replace(/^\s*(?:[*\-]\s+|\d+[.)]\s+)/, '')));
+        i++;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      out.push(`<${tag}>${items.map(t => `<li>${t}</li>`).join('')}</${tag}>`);
+      continue;
+    }
+
+    const buf = [line];
+    i++;
+    while (i < lines.length && lines[i].trim()
+           && !/^\s*```/.test(lines[i]) && !/^#{1,3}\s/.test(lines[i])
+           && !/^\s*>/.test(lines[i]) && !isHr(lines[i]) && !isItem(lines[i])
+           && !(lines[i].includes('|') && i + 1 < lines.length && isSep(lines[i + 1]))) {
+      buf.push(lines[i++]);
+    }
+    out.push(`<p>${buf.map(mdInline).join('<br>')}</p>`);
+  }
+
+  return out.join('\n');
 }
 
 // ── Search ────────────────────────────────────────────────────────────────
@@ -2197,8 +2343,9 @@ function looksUnrelated(query, results) {
     .filter(w => !skip.has(w));
   if (!words.length) return false;
   return results.every(r => {
-    const title = String(r.title || '').toLowerCase();
-    return !words.some(w => title.includes(w));
+    // Title or snippet: an acronym like "CPI" often lives in the snippet only.
+    const hay = `${r.title || ''} ${r.content || ''}`.toLowerCase();
+    return !words.some(w => hay.includes(w));
   });
 }
 
@@ -2238,6 +2385,24 @@ function buildSearchCtx(query, results, thinking) {
   return `The user asked: "${query}"\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2].${tail}`;
 }
 
+const READ_CHARS = 3000;    // about 750 tokens of page text
+
+// Fetch the best result's page so the model sees figures, not just snippets.
+async function readTopPage(results) {
+  const pick = results.find(r => r.auth) || results[0];
+  if (!pick) return {};
+  const host = domainOf(pick.url);
+  setSearchStatus(`Reading ${host}…`, 'busy');
+  try {
+    const text = String(await fetchUrl(pick.url) || '').trim();
+    if (text.length < 200) return { error: `${host}: no readable text` };
+    const cut = text.slice(0, READ_CHARS);
+    return { page: { host, url: pick.url, text: cut, tokens: Math.round(cut.length / 4) } };
+  } catch (e) {
+    return { error: `${host}: ${e.message}` };
+  }
+}
+
 async function runSearch(original) {
   const query = cleanSearchQuery(original);
   setSearchStatus('Searching…', 'busy');
@@ -2255,6 +2420,7 @@ async function runSearch(original) {
 
   const results = found.results;
   const meta = { backend: found.backend };
+  const mode = activeMode();
 
   if (!results.length) {
     setSearchStatus('No results — answering without search', 'warn', true);
@@ -2267,16 +2433,27 @@ async function runSearch(original) {
   const unrelated = looksUnrelated(original, results);
   if (unrelated) meta.unrelated = true;
 
+  let page = null;
+  if (mode.readTop) {
+    const read = await readTopPage(results);
+    page = read.page || null;
+    if (page) meta.page = { host: page.host, tokens: page.tokens };
+    else if (read.error) meta.pageError = read.error;
+  }
+
   appendSearchNote(query, compact, meta);
   rememberSearch(query, compact, meta);
 
-  if (unrelated) {
-    setSearchStatus('Results look unrelated to your question', 'warn', true);
-  } else {
-    const via = found.backend === 'searxng' ? 'SearXNG' : found.backend;
-    setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'} · ${via}`);
-  }
-  return { ctx: buildSearchCtx(original, results, !!activeMode().thinking), sources: results };
+  const via = found.backend === 'searxng' ? 'SearXNG' : found.backend;
+  let status = `${results.length} result${results.length === 1 ? '' : 's'} · ${via}`;
+  if (page) status += ` · read ${page.host}`;
+  if (unrelated) setSearchStatus('Results look unrelated to your question', 'warn', true);
+  else setSearchStatus(status);
+
+  let ctx = buildSearchCtx(original, results, !!mode.thinking);
+  if (page) ctx += `\n\nTop result page (${page.host}):\n${page.text}`;
+
+  return { ctx, sources: results };
 }
 
 function rememberSearch(query, results, meta = {}) {
@@ -2289,6 +2466,8 @@ function rememberSearch(query, results, meta = {}) {
       backend: meta.backend || '',
       unrelated: !!meta.unrelated,
       error: meta.error || '',
+      page: meta.page || null,
+      pageError: meta.pageError || '',
     };
     persistChat(chat).catch(() => {});
   }
@@ -2732,6 +2911,7 @@ function openEditor(modeId) {
   $('e-provider').value = editorDraft.provider || 'lan';
   $('e-maxtokens').value = editorDraft.maxTokens || 1024;
   $('e-search').checked = !!editorDraft.search;
+  $('e-readtop').checked = !!editorDraft.readTop;
   $('e-thinking').checked = !!editorDraft.thinking;
   $('e-prompt').value = editorDraft.systemPrompt || '';
   $('editor-delete').style.display = editorIsNew ? 'none' : '';
@@ -2770,6 +2950,7 @@ async function saveEditor() {
     provider,
     model,
     search: $('e-search').checked,
+    readTop: $('e-readtop').checked,
     thinking: provider === 'claude' ? false : $('e-thinking').checked,
     maxTokens,
     systemPrompt: $('e-prompt').value,
@@ -3317,6 +3498,9 @@ $('restore-getting-started').addEventListener('click', async () => {
     closeSettings();
     selectMode(out.modeId);
     await openChat(out.chatId);
+    if (out.refreshed === false) {
+      appendStatus('The saved Getting Started chat has your own messages, so it was left as it is.', false);
+    }
   } catch (e) {
     setImportStatus('Could not restore Getting Started: ' + e.message, true);
   }
@@ -3410,6 +3594,20 @@ $('user-input').addEventListener('keydown', e => {
 });
 $('send-btn').addEventListener('click', send);
 window.addEventListener('resize', autoResize);
+
+$('messages').addEventListener('scroll', paneScrolled, { passive: true });
+$('messages').addEventListener('wheel', e => {
+  const m = $('messages');
+  if (e.deltaY < 0 && m.scrollHeight > m.clientHeight + 10) {
+    followBottom = false;
+    showLatest(true);
+  }
+}, { passive: true });
+$('latest-btn').addEventListener('click', () => {
+  followBottom = true;
+  showLatest(false);
+  jumpToBottom(false);      // instant: a long smooth scroll would re-arm the
+});                          // scroll handler and hide the button mid-flight
 // Coming back to the window is a good moment to re-check the model and search,
 // without a timer: no polling while it sits in the background.
 window.addEventListener('focus', () => refreshStatus(false));

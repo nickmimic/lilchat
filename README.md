@@ -65,6 +65,11 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
   come first, with at most two results from any one site among the three sent
   to the model.
 - **Thinking** hides itself for Claude, which has no equivalent switch.
+- **Read the top result's page** — per mode, off by default except in **Search**.
+  When on, lilchat fetches the best result for the query, keeps about 3,000
+  characters of its text and adds it after the snippets, so figures are in the
+  prompt and not just the headline. The search note says which page was read,
+  and a failed fetch is reported there instead of being hidden.
 - **Skills** — attach `.md`/`.txt` files in the editor. The text is copied into
   the mode, sent with every message under a one-line label, and counted in
   tokens (~characters ÷ 4). Past ~2,000 tokens the editor warns: large prompts
@@ -84,6 +89,10 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
 The chat sidebar lists only the active mode's chats. **Edit** beside the mode
 name (or the `Provider · model` text in the header) opens that mode in the
 editor; hovering a chat gives rename, move, delete.
+
+While a reply streams the view follows only while you are at the bottom;
+scrolling up stops it and shows a **Latest** button that jumps back and
+resumes following.
 
 **+ Folder** groups chats inside a mode. Drag a chat onto a folder, or use
 📁 on the chat and pick a folder. Folders collapse (the state is remembered),
