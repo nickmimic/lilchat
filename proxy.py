@@ -32,9 +32,12 @@ from __future__ import annotations
 import copy
 import gzip
 import html
+import ipaddress
 import json
 import os
+import queue
 import re
+import select
 import signal
 import socket
 import sys
@@ -90,6 +93,57 @@ BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 
+def slow_ms() -> None:
+    """LILCHAT_SLOW_MS adds a delay to save/delete/restore/import.
+
+    Only for looking at the busy overlay on a fast machine: with 1500 set, a
+    mode save takes 1.5 s and the "Saving…" sheet stays up long enough to see.
+    """
+    try:
+        ms = int(os.environ.get("LILCHAT_SLOW_MS", "0") or 0)
+    except ValueError:
+        ms = 0
+    if ms > 0:
+        time.sleep(min(ms, 10_000) / 1000.0)
+
+
+PRIVATE_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+
+
+def is_private_target(url: str) -> bool:
+    """True for loopback, LAN, link-local and other non-public targets.
+
+    Used two ways: the page refuses to auto-fetch these from a chat, and
+    /fetch refuses them for other devices, so a phone on the same network
+    cannot ask lilchat to probe the Mac or the router.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url if "//" in url else "//" + url)
+    except ValueError:
+        return True
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(PRIVATE_SUFFIXES):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False                     # a public name; resolution happens later
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never onto a private address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if is_private_target(newurl):
+            raise urllib.error.HTTPError(
+                newurl, code, "redirect to a private address refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def browser_headers(url: str) -> dict:
     """Ordinary Chrome request headers.
 
@@ -131,41 +185,62 @@ CHAT_HTML = resource_path("chat.html")
 _ips_cache: tuple[float, set[str]] = (0.0, set())
 
 
+_lan_cache = (0.0, None)
+
+
 def lan_ip() -> str | None:
     """Best-effort LAN address. No packets are sent (UDP connect only sets
-    the route's source address)."""
+    the route's source address). Cached: it is read for every settings reply."""
+    global _lan_cache
+    now = time.time()
+    if _lan_cache[1] and now - _lan_cache[0] < 60:
+        return _lan_cache[1]
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             s.connect(("10.255.255.255", 1))
-            return s.getsockname()[0]
+            ip = s.getsockname()[0]
         finally:
             s.close()
     except OSError:
-        return None
+        ip = None
+    _lan_cache = (now, ip)
+    return ip
+
+
+# Names resolved for the local host. Filled once, in the background: a plain
+# getaddrinfo() of the machine's own name can block for *seconds* when the
+# resolver is slow or a VPN is up, and it used to run inside the guard on every
+# request — which is what made /api/settings and /api/chats look like they
+# hung for five seconds. Nothing on a request path may wait for DNS.
+_resolved_names: set[str] = set()
+_names_ready = threading.Event()
+
+
+def _resolve_local_names() -> None:
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            _resolved_names.add(info[4][0])
+    except Exception:
+        pass
+    finally:
+        _names_ready.set()
+
+
+threading.Thread(target=_resolve_local_names, name="lilchat-dns", daemon=True).start()
 
 
 def local_names() -> set[str]:
-    """Host header values that mean 'this machine'."""
-    global _ips_cache
-    now = time.time()
-    if now - _ips_cache[0] < 60 and _ips_cache[1]:
-        return _ips_cache[1]
-
+    """Host header values that mean 'this machine'. Never blocks."""
     names = {"localhost", "127.0.0.1", "::1"}
-    ip = lan_ip()
+    ip = lan_ip()                      # cached; a UDP connect, no DNS
     if ip:
         names.add(ip)
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            names.add(info[4][0])
-    except OSError:
-        pass
-    host = socket.gethostname().lower()
+    host = (socket.gethostname() or "").lower()
     if host:
         names.add(host)
         names.add(host + ".local")
-    _ips_cache = (now, names)
+    names |= _resolved_names          # whatever the resolver found, if anything
     return names
 
 
@@ -272,7 +347,26 @@ def choose_results(results: list[dict], per_domain: int = 2, total: int = 3) -> 
     ranked = rank_results(results)
     auth = [r for r in ranked if r.get("auth")]
     pool = auth if len(auth) >= 2 else ranked
-    return cap_per_domain(pool, per_domain)[:total]
+    out = cap_per_domain(pool, per_domain)[:total]
+
+    # Two official results from the same site can leave the model with only
+    # landing pages. Pad to three, but only with a result whose snippet has
+    # a figure in it, and from a domain not already represented.
+    if len(out) < total:
+        seen = {host_of_url(r.get("url", "")) for r in out}
+        for r in ranked:
+            if r in out:
+                continue
+            host = host_of_url(r.get("url", ""))
+            if host in seen:
+                continue
+            if not re.search(r"\d", str(r.get("content") or "")):
+                continue
+            out.append(r)
+            seen.add(host)
+            if len(out) >= total:
+                break
+    return out
 
 
 def cap_per_domain(results: list[dict], per_domain: int = 2) -> list[dict]:
@@ -609,9 +703,12 @@ class Handler(BaseHTTPRequestHandler):
         target = urllib.parse.parse_qs(parsed.query).get("url", [None])[0]
         if not target:
             return self._err(400, "missing url")
+        if is_private_target(target) and not self._is_local():
+            return self._err(403, "private addresses are only readable on this Mac")
         try:
             req = urllib.request.Request(target, headers=browser_headers(target))
-            with urllib.request.urlopen(req, timeout=10) as r:
+            opener = urllib.request.build_opener(_CheckedRedirects)
+            with opener.open(req, timeout=10) as r:
                 raw = r.read(MAX_FETCH_BYTES)
                 if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
                     raw = gzip.decompress(raw)
@@ -661,16 +758,76 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.close_connection = True
         self.end_headers()
-        # Small chunks + flush: tokens appear as the model produces them.
-        while True:
-            chunk = resp.read(CHUNK)
-            if not chunk:
-                break
+
+        # The upstream read stays blocking, with the same generous timeout as
+        # before: a slow prefill can sit silent for 30 s or more, and a timeout
+        # on the socket file would poison http.client's reader for good.
+        #
+        # A small pump thread reads whatever arrives and hands it over through
+        # a queue. This thread flushes each piece and polls the queue with a
+        # short wait, which is where it notices that the browser pressed Stop.
+        chunks: "queue.Queue" = queue.Queue()
+        end = object()
+
+        def pump():
             try:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                break   # the user stopped generating or closed the window
+                while True:
+                    data = resp.read1(CHUNK)       # returns on any data
+                    if not data:
+                        break
+                    chunks.put(data)
+            except Exception as exc:               # closed under us, reset, …
+                chunks.put(exc)
+            finally:
+                chunks.put(end)
+
+        reader = threading.Thread(target=pump, name="lilchat-stream", daemon=True)
+        reader.start()
+
+        try:
+            while True:
+                if self._client_gone():
+                    print("lilchat: client stopped generating; closing upstream", flush=True)
+                    break
+                try:
+                    item = chunks.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                if item is end:
+                    break
+                if isinstance(item, BaseException):
+                    print(f"lilchat: upstream stream ended early: {item!r}", flush=True)
+                    break
+                try:
+                    self.wfile.write(item)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    print("lilchat: client went away; closing upstream", flush=True)
+                    break
+        finally:
+            # Shut the upstream down so the model server stops computing, and
+            # so the pump thread (blocked in read) returns instead of leaking.
+            try:
+                resp.fp.raw._sock.shutdown(socket.SHUT_RDWR)   # private, guarded
+            except Exception:
+                pass
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _client_gone(self) -> bool:
+        """True when the browser closed its end of the streaming response."""
+        sock = getattr(self, "connection", None)
+        if sock is None:
+            return False
+        try:
+            ready, _, _ = select.select([sock], [], [], 0)
+            if not ready:
+                return False
+            return sock.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
 
     def _upstream(self, url, method, body, headers):
         req = urllib.request.Request(url, data=body, method=method)
@@ -890,6 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
         modes = data.get("modes") if isinstance(data, dict) else data
         if not isinstance(modes, list):
             return self._err(400, "expected a list of modes")
+        slow_ms()
         try:
             saved = store.save_modes(modes)
         except ValueError as e:
@@ -905,6 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._err(400, "invalid JSON")
         move_to = data.get("moveTo") if isinstance(data, dict) else None
+        slow_ms()
         try:
             store.delete_mode(mode_id, move_to)
         except ValueError as e:
@@ -931,6 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── API: getting started ─────────────────────────────────────────────
     def restore_getting_started(self):
+        slow_ms()
         try:
             out = store.restore_getting_started()
         except (OSError, ValueError) as e:
@@ -961,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(400, "invalid JSON")
         if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
             return self._err(400, "chat needs a messages array")
+        if self.headers.get("X-Import") == "1":
+            slow_ms()               # imports go chat by chat; show the sheet
         data["id"] = chat_id
         try:
             entry = store.put_chat(data)
@@ -1064,6 +1226,11 @@ def export_payload() -> dict:
         "format": "lilchat",
         "version": 2,
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # Mode names and their folders, in the order they appear in the app, so
+        # an import can rebuild the sidebar exactly as it was.
+        "modes": [{"name": m.get("name", ""),
+                   "folders": [f.get("name", "") for f in m.get("folders", [])]}
+                  for m in modes],
         "chats": chats,
     }
 

@@ -182,6 +182,95 @@ try:
     st, st_ = get("/api/status")
     check("status shape",
           {"llm", "searxng", "searchBackend", "searchOk"} <= set(st_ or {}), str(st_)[:150])
+
+    # ── result selection: same-domain officials get a numeric third ───────
+    import proxy as proxy_mod
+    same = [
+        {"title": "CPI Home", "url": "https://www.bls.gov/cpi/", "content": "overview", "auth": True},
+        {"title": "CPI TOC", "url": "https://www.bls.gov/news/cpi.toc.htm", "content": "contents", "auth": True},
+        {"title": "Blog", "url": "https://blog.example/post", "content": "no numbers here", "auth": False},
+        {"title": "Wire", "url": "https://wire.example/cpi", "content": "CPI rose 2.9% in November", "auth": False},
+    ]
+    picked = proxy_mod.choose_results(same)
+    check("three results when padding is available", len(picked) == 3,
+          str([r["url"] for r in picked]))
+    check("third result is the one with a figure",
+          picked[2]["url"].startswith("https://wire.example/"), str([r["url"] for r in picked]))
+    only_plain = [r for r in same if r["url"] != "https://wire.example/cpi"]
+    check("a result without digits is not used for padding",
+          len(proxy_mod.choose_results(only_plain)) == 2,
+          str([r["url"] for r in proxy_mod.choose_results(only_plain)]))
+
+    # ── modes carry the new fields and migrate old icon glyphs ────────────
+    st, cur = get("/api/modes")
+    by_id = {m["id"]: m for m in cur["modes"]}
+    check("built-in modes use the icon set",
+          by_id.get("casual", {}).get("icon") == "svg:chat"
+          and by_id.get("search", {}).get("icon") in (None, "svg:search"),
+          str({k: by_id.get(k, {}).get("icon") for k in ("casual", "search")}))
+    check("every mode has a context warning threshold",
+          all(isinstance(m.get("contextWarn"), int) and m["contextWarn"] >= 500
+              for m in cur["modes"]), str([m.get("contextWarn") for m in cur["modes"]]))
+
+    # an emoji the user chose is preserved
+    st, cur = get("/api/modes")
+    list_ = [dict(m, icon="🚀") if m["id"] == "casual" else m for m in cur["modes"]]
+    put(PORT, "/api/modes", {"modes": list_})
+    st, cur = get("/api/modes")
+    check("a custom emoji icon survives the round trip",
+          next((m for m in cur["modes"] if m["id"] == "casual"), {}).get("icon") == "🚀",
+          str(next((m for m in cur["modes"] if m["id"] == "casual"), {}).get("icon")))
+
+    # ── export carries folder order for import ────────────────────────────
+    st, cur = get("/api/modes")
+    list_ = [dict(m, folders=[{"id": "f1", "name": "Zeta", "open": True},
+                              {"id": "f2", "name": "Alpha", "open": True}])
+             if m["id"] == "casual" else m for m in cur["modes"]]
+    put(PORT, "/api/modes", {"modes": list_})
+    st, exp = get("/api/export")
+    casual = next((m for m in exp.get("modes", []) if m["name"] == "Casual"), None)
+    check("export lists modes and their folders in order",
+          casual is not None and casual["folders"] == ["Zeta", "Alpha"], str(casual))
+
+    # ── LILCHAT_SLOW_MS really slows the write endpoints ──────────────────
+    import time as _time
+    os.environ["LILCHAT_SLOW_MS"] = "400"
+    st_, cur = get("/api/modes")
+    t0 = _time.time()
+    put(PORT, "/api/modes", {"modes": cur["modes"]})
+    slow_took = _time.time() - t0
+    os.environ.pop("LILCHAT_SLOW_MS", None)
+    check("LILCHAT_SLOW_MS delays a mode save", slow_took >= 0.35, f"{slow_took:.2f}s")
+
+    # ── attachment text is stored with the message and capped ────────────
+    big = "pear\n" * 10000                       # 50,000 characters
+    chat = {
+        "id": "attachchat", "modeId": "casual", "title": "attach",
+        "createdAt": 1700000000000,
+        "messages": [
+            {"role": "user", "content": "what does it say?",
+             "files": [{"name": "big.md", "text": big, "chars": len(big), "tokens": 12500}]},
+            {"role": "assistant", "content": "It says pear."},
+            {"role": "user", "content": "and again?",
+             "files": [{"name": "gone.md", "text": "pear", "removed": True},
+                       {"name": "bad.md", "text": 5}]},
+        ],
+    }
+    st, body, _ = put(PORT, "/api/chats/attachchat", chat)
+    check("a chat with attachments saves", st == 200, str(st))
+    st, kept = get("/api/chats/attachchat")
+    msgs = kept.get("messages", [])
+    f0 = (msgs[0].get("files") or [{}])[0]
+    check("the file text is kept in the chat file", f0.get("text", "").startswith("pear\n"), str(f0)[:80])
+    check("the text is capped at 30,000 characters", len(f0.get("text") or "") == 30000,
+          str(len(f0.get("text") or "")))
+    check("its token count matches the kept text", f0.get("tokens") == 7500, str(f0.get("tokens")))
+    f1 = (msgs[2].get("files") or [])
+    check("a 'removed' flag survives the round trip",
+          len(f1) == 1 and f1[0].get("removed") is True, str(f1))
+    check("a file without text is dropped", all(x.get("name") != "bad.md" for x in f1), str(f1))
+    st, _, _ = delete(PORT, "/api/chats/attachchat")
+    check("the attachment chat deletes", st == 200, str(st))
 finally:
     server.shutdown()
 

@@ -41,13 +41,27 @@ _folders_cache: tuple[tuple[int, int], dict] | None = None
 
 
 # ── paths ────────────────────────────────────────────────────────────────
+REAL_DATA_DIR = Path.home() / "Library" / "Application Support" / APP_NAME
+
+
 def data_dir() -> Path:
     """Data root. LILCHAT_DATA_DIR lets tests and development runs stay away
-    from the real Application Support folder."""
+    from the real Application Support folder.
+
+    Under LILCHAT_TEST the real folder is refused outright: a suite that
+    forgets to set a temp dir fails loudly instead of editing your chats.
+    """
     override = os.environ.get("LILCHAT_DATA_DIR")
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / "Library" / "Application Support" / APP_NAME
+    root = Path(override).expanduser() if override else REAL_DATA_DIR
+    if os.environ.get("LILCHAT_TEST") == "1":
+        try:
+            if root.resolve() == REAL_DATA_DIR.resolve():
+                raise RuntimeError(
+                    "refusing to run tests against the real data dir "
+                    f"({root}); set LILCHAT_DATA_DIR to a temporary folder")
+        except OSError:
+            pass
+    return root
 
 
 def logs_dir() -> Path:
@@ -302,10 +316,46 @@ def _known_folders() -> dict:
     return out
 
 
+# Attachment text lives in the chat file so a later turn can send it again.
+# The composer caps a message at 30,000 characters; the store enforces it too,
+# so a hand-edited or imported file cannot grow a chat without bound.
+MAX_ATTACH_CHARS = 30_000
+
+
+def clean_message(msg):
+    """Bound and type-check one message's attached file text."""
+    if not isinstance(msg, dict):
+        return msg
+    files = msg.get("files")
+    if not isinstance(files, list):
+        return msg
+    clean = []
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:200]
+        body = item.get("text")
+        if not name or not isinstance(body, str):
+            continue
+        body = body[:MAX_ATTACH_CHARS]
+        entry = {"name": name, "text": body,
+                 "chars": len(body), "tokens": max(1, round(len(body) / 4))}
+        if item.get("removed") is True:
+            entry["removed"] = True
+        clean.append(entry)
+    if clean:
+        msg["files"] = clean
+    else:
+        msg.pop("files", None)
+    return msg
+
+
 def put_chat(chat: dict) -> dict:
     cid = str(chat.get("id") or "")
     if not valid_id(cid):
         raise ValueError("invalid chat id")
+    if isinstance(chat.get("messages"), list):
+        chat["messages"] = [clean_message(m) for m in chat["messages"]]
     with _lock:
         now = int(time.time() * 1000)
         chat["id"] = cid
@@ -449,13 +499,14 @@ def getting_started_mode(settings: dict) -> dict:
     return {
         "id": GETTING_STARTED_ID,
         "name": "Getting Started",
-        "icon": "🧭",
+        "icon": "svg:compass",
         "order": 0,
         "provider": provider,
         "model": (chat.get("model") or "").strip(),
         "search": False,
         "thinking": False,
         "maxTokens": 1024,
+        "contextWarn": 6000,
         "systemPrompt": "",
         "skills": [],
         "readTop": False,
@@ -489,13 +540,13 @@ def default_modes(settings: dict) -> list[dict]:
     prompt = chat.get("systemPrompt") or ""
     return [
         {
-            "id": "casual", "name": "Casual", "icon": "💬", "order": 0,
+            "id": "casual", "name": "Casual", "icon": "svg:chat", "order": 0,
             "provider": provider, "model": model,
             "search": False, "thinking": False, "maxTokens": 1024,
             "systemPrompt": prompt, "skills": [], "readTop": False,
         },
         {
-            "id": "search", "name": "Search", "icon": "🔎", "order": 1,
+            "id": "search", "name": "Search", "icon": "svg:search", "order": 1,
             "provider": provider, "model": model,
             "search": True, "thinking": False, "maxTokens": 512,
             "systemPrompt": "", "skills": [], "readTop": True,
@@ -524,7 +575,30 @@ def normalize_folders(raw) -> list[dict]:
     return out
 
 
-def normalize_mode(raw: dict, index: int) -> dict:
+# The three built-in modes used emoji before the icon set existed. Their old
+# glyph is upgraded in place; a mode the user made keeps whatever it has.
+BUILTIN_ICONS = {
+    ("casual", "💬"): "svg:chat",
+    ("search", "🔎"): "svg:search",
+    ("start", "🧭"): "svg:compass",
+}
+
+_ICON_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+
+
+def normalize_icon(raw: str, mode_id: str) -> str:
+    """Either "svg:<name>" from the built-in set, or a short emoji."""
+    icon = (raw or "").strip()[:32]
+    upgraded = BUILTIN_ICONS.get((mode_id, icon))
+    if upgraded:
+        return upgraded
+    if icon.startswith("svg:"):
+        name = icon[4:]
+        return f"svg:{name}" if _ICON_NAME.match(name) else "svg:chat"
+    return icon or "💬"
+
+
+def normalize_mode(raw: dict, index: int = 0) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("each mode must be an object")
     mid = str(raw.get("id") or "").strip()
@@ -550,7 +624,7 @@ def normalize_mode(raw: dict, index: int) -> dict:
     return {
         "id": mid,
         "name": (str(raw.get("name") or "").strip()[:60] or f"Mode {index + 1}"),
-        "icon": (str(raw.get("icon") or "").strip()[:8] or "💬"),
+        "icon": normalize_icon(str(raw.get("icon") or ""), mid),
         "order": index,
         "provider": raw.get("provider") if raw.get("provider") in MODE_PROVIDERS else "lan",
         "model": str(raw.get("model") or "").strip()[:200],
@@ -563,6 +637,8 @@ def normalize_mode(raw: dict, index: int) -> dict:
         # Optional: one sentence appended to the system text telling the model
         # its length budget. Off unless the user ticks it.
         "wordLimit": bool(raw.get("wordLimit", False)),
+        # Warn in the composer once the conversation passes this many tokens.
+        "contextWarn": max(500, min(200000, int(raw.get("contextWarn") or 6000))),
         # Read the top search result's page (not just the snippet). On by
         # default only for the built-in Search mode, including for installs
         # that predate the option.

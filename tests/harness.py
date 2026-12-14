@@ -19,11 +19,17 @@ if PROJECT not in sys.path:
 FAILS = []
 
 
+REAL_DATA = os.path.expanduser("~/Library/Application Support/lilchat")
+
+
 def fresh_data(prefix="lilchat-test"):
-    """A private data dir, removed by the caller (or the OS) later."""
+    """A private data dir. Every suite runs against one of these and nothing
+    else: no test may read or write ~/Library/Application Support/lilchat."""
     root = tempfile.mkdtemp(prefix=prefix + "-")
     data = os.path.join(root, "data")
     os.makedirs(data, exist_ok=True)
+    if os.path.abspath(data).startswith(REAL_DATA):
+        raise SystemExit("refusing to run a test against the real data dir")
     os.environ["LILCHAT_DATA_DIR"] = data
     os.environ["LILCHAT_LOG_DIR"] = os.path.join(root, "logs")
     os.makedirs(os.environ["LILCHAT_LOG_DIR"], exist_ok=True)

@@ -29,6 +29,12 @@ if ! ./run_tests.sh; then
   exit 1
 fi
 
+# The icon is generated, not checked in as a binary: redraw it if missing.
+if [ ! -f lilchat.icns ] || [ make_icon.py -nt lilchat.icns ]; then
+  echo "drawing lilchat.icns …"
+  "$PY" make_icon.py
+fi
+
 rm -rf build dist
 
 LILCHAT_BUNDLE_ID="$BUNDLE_ID" "$PY" -m PyInstaller --noconfirm --clean lilchat.spec
@@ -39,4 +45,15 @@ codesign --force --deep --sign - --identifier "$BUNDLE_ID" dist/lilchat.app
 echo
 echo "Built: $(pwd)/dist/lilchat.app"
 codesign --verify --deep --strict --verbose=2 dist/lilchat.app 2>&1 | tail -3
+
+# Launch the bundle once with a stub model: a build that starts but cannot
+# stream a reply is not a build worth handing over.
+echo
+if ! "$PY" tests/smoke_built_app.py; then
+  echo
+  echo "Smoke test failed — the built app does not stream a reply."
+  exit 1
+fi
+
+echo
 echo "Run it with:  open dist/lilchat.app"

@@ -1,0 +1,88 @@
+"""Attachments: only text, only what was picked, with hard caps.
+
+These are the rules the UI promises in its notes: what counts as a text file,
+what gets skipped and why, and the ceiling on size, count and total characters.
+"""
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import PROJECT, check, summary  # noqa: E402
+
+sys.path.insert(0, PROJECT)
+import attachments  # noqa: E402
+
+root = tempfile.mkdtemp(prefix="lilchat-attach-")
+
+
+def write(name, text, folder=root):
+    path = os.path.join(folder, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+try:
+    md = write("notes.md", "# Title\n\nThe CPI rose 2.9 percent.\n")
+    csv = write("data.csv", "a,b\n1,2\n")
+    pdf = write("paper.pdf", "%PDF-1.4 not really")
+    binary = write("blob.bin", "x" * 50)
+    hidden = write(".secret.txt", "shh")
+    big = write("big.txt", "x" * (attachments.MAX_FILE_BYTES + 10))
+    noext = write("README", "hello")
+
+    check("markdown is accepted", attachments.skip_reason(md) is None)
+    check("csv is accepted", attachments.skip_reason(csv) is None)
+    check("a file without an extension is refused",
+          attachments.skip_reason(noext) is not None, str(attachments.skip_reason(noext)))
+    check("pdf says there is no PDF support",
+          "PDF" in (attachments.skip_reason(pdf) or ""), str(attachments.skip_reason(pdf)))
+    check("a binary extension is refused", attachments.skip_reason(binary) is not None)
+    check("hidden files are refused",
+          attachments.skip_reason(hidden) == "hidden file", str(attachments.skip_reason(hidden)))
+    check("an oversized file is refused",
+          "200 KB" in (attachments.skip_reason(big) or ""), str(attachments.skip_reason(big)))
+
+    got = attachments.gather([md, csv, pdf, big])
+    check("gather keeps the text files", [f["name"] for f in got["files"]] == ["notes.md", "data.csv"],
+          str([f["name"] for f in got["files"]]))
+    check("gather explains every skip", len(got["skipped"]) == 2, str(got["skipped"]))
+    check("tokens are characters / 4", got["files"][0]["tokens"] == max(1, round(got["files"][0]["chars"] / 4)),
+          str(got["files"][0]))
+
+    many = [write(f"f{i}.txt", "abc") for i in range(attachments.MAX_FILES + 5)]
+    capped = attachments.gather(many)
+    check(f"at most {attachments.MAX_FILES} files per message",
+          len(capped["files"]) == attachments.MAX_FILES, str(len(capped["files"])))
+    check("the extras are reported", len(capped["skipped"]) == 5, str(len(capped["skipped"])))
+
+    huge = write("huge.txt", "y" * (attachments.MAX_TOTAL_CHARS + 100))
+    over = attachments.gather([huge])
+    check("over the total character cap is skipped", not over["files"] and over["skipped"],
+          str(over["skipped"]))
+
+    # folders: three levels deep, skipping build and dependency folders
+    tree = os.path.join(root, "project")
+    write("one.md", "a", tree)
+    write("sub/two.py", "b", tree)
+    write("sub/deep/three.txt", "c", tree)
+    write("sub/deep/deeper/four.md", "d", tree)          # level 4: not listed
+    write("node_modules/pkg/index.js", "e", tree)
+    write(".git/config", "f", tree)
+    write("sub/pic.png", "g", tree)
+
+    found = attachments.walk_folder(tree)
+    names = [f["name"] for f in found["files"]]
+    check("folder walk lists three levels", "one.md" in names and "sub/two.py" in names
+          and os.path.join("sub", "deep", "three.txt") in names, str(names))
+    check("folder walk stops at three levels", not any("deeper" in n for n in names), str(names))
+    check("folder walk skips node_modules", not any("node_modules" in n for n in names), str(names))
+    check("folder walk skips .git", not any(".git" in n for n in names), str(names))
+    check("folder walk totals tokens", found["tokens"] > 0, str(found["tokens"]))
+finally:
+    import shutil
+    shutil.rmtree(root, ignore_errors=True)
+
+sys.exit(summary())

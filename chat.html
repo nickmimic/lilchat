@@ -9,6 +9,9 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
+  /* Without this WebKit paints a bright white scrollbar track on a dark page:
+     it only knows the page is dark if the page says so. */
+  color-scheme: light dark;
   --bg: #f0efed;
   --surface: #fafaf9;
   --surface2: #f4f3f1;
@@ -30,6 +33,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    color-scheme: dark;
     --bg: #111110;
     --surface: #1a1a19;
     --surface2: #222221;
@@ -46,6 +50,27 @@
     --danger-bg: #2d1515;
   }
 }
+
+/* Scrollbars: one style for every scroll area (chat pane, chat list, editor,
+   icon picker, review sheet, dialogs). A transparent track and a thin rounded
+   thumb that brightens on hover; the container itself is inset from the window
+   edge so the bar never sits on the resize handle.
+   Chromium and Firefox honour this; WebKit (the app) sizes its own overlay
+   scroller but takes its colours from `color-scheme` above. */
+::-webkit-scrollbar { width: 14px; height: 14px; }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-track-piece { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border: 3px solid transparent;      /* 8 px visible inside a 14 px gutter */
+  background-clip: content-box;
+  border-radius: 8px;
+  min-height: 40px;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--text-3); }
+::-webkit-scrollbar-thumb:active { background-color: var(--text-2); }
+::-webkit-scrollbar-corner { background: transparent; }
+* { scrollbar-width: auto; scrollbar-color: var(--border-strong) transparent; }
 
 body {
   font-family: var(--font);
@@ -79,14 +104,13 @@ body {
 #chat-list {
   flex: 1;
   overflow-y: auto;
+  margin-right: 10px;        /* keeps the scrollbar off the panel edge */
   padding: 8px 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-#chat-list::-webkit-scrollbar { width: 4px; }
-#chat-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }
 
 .chat-item {
   display: flex;
@@ -139,6 +163,8 @@ body {
 }
 
 /* Appears only when you're reading further up while a reply streams. */
+#input-area { position: relative; padding-right: 12px; }
+
 #latest-btn {
   position: absolute;
   right: 22px;
@@ -181,6 +207,32 @@ body {
   font-size: 13px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
+/* First paint: a themed sheet over the window, so a cold WebKit start shows
+   the app's own colour instead of a white flash. Removed after init renders. */
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bg);
+  color: var(--text-2);
+  transition: opacity 0.25s ease;
+}
+#boot.gone { opacity: 0; pointer-events: none; }
+#boot .boot-mark { font-size: 22px; letter-spacing: 0.01em; color: var(--text); }
+#boot .boot-line { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+#boot .boot-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: busy-spin 0.7s linear infinite;
+}
+#boot .boot-text { max-width: 70ch; text-align: center; }
+
 #busy .busy-spin {
   width: 12px;
   height: 12px;
@@ -194,16 +246,21 @@ body {
 /* ── Messages ── */
 #messages {
   overflow-y: auto;
+  /* The scroll container stops short of the window edge, so WebKit's overlay
+     scrollbar (which cannot be resized from CSS) is not sitting on the resize
+     handle — grabbing it does not resize the window by accident. */
+  margin-right: 12px;
   padding: 28px 0 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-#messages::-webkit-scrollbar { width: 5px; }
-#messages::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
 
 .msg-row { display: flex; padding: 0 20px; }
-.msg-row.user { justify-content: flex-end; }
+/* Column, not a row: the file chips belong above/below the bubble, not beside
+   it. As a row the chips sat next to the bubble and pushed it left, so a
+   message with attachments looked nothing like the same message without. */
+.msg-row.user { flex-direction: column; align-items: flex-end; }
 .msg-row.assistant { justify-content: flex-start; }
 
 .bubble {
@@ -486,6 +543,137 @@ body {
 }
 #send-btn:hover { opacity: 0.8; }
 #send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+#send-btn.stop { background: var(--danger); color: #fff; font-size: 13px; }
+
+/* Attachments: a "+" in the composer, chips above it, a context meter below. */
+#attach-btn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  align-self: flex-end;
+  margin-bottom: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+#attach-btn:hover { color: var(--text); border-color: var(--accent); }
+
+.attach-menu {
+  position: absolute;
+  bottom: 54px;
+  left: 14px;
+  z-index: 20;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
+}
+.attach-menu[hidden] { display: none; }
+.attach-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.attach-menu button:hover { background: var(--surface2); }
+
+.attach-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 6px 2px;
+  max-width: var(--col, 780px);
+  margin: 0 auto;
+}
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  padding: 3px 3px 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.attach-chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip .chip-tokens { color: var(--text-3); flex: none; }
+.attach-chip button {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.attach-chip button:hover { color: var(--danger); }
+.attach-chip.viewable { cursor: pointer; }
+.attach-chip.viewable:hover { border-color: var(--text-3); color: var(--text); }
+.attach-chip.open { border-color: var(--accent); color: var(--text); }
+.attach-chip.off { opacity: 0.6; border-style: dashed; }
+.attach-chip.off .chip-name { text-decoration: line-through; }
+.chip-flag {
+  padding: 0 6px 0 0;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--danger);
+  text-transform: lowercase;
+}
+.chip-toggle { flex: none; }
+.chip-text {
+  max-width: min(680px, 82%);
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  align-self: flex-end;
+}
+
+.context-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: var(--col, 780px);
+  margin: 4px auto 0;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  min-height: 14px;
+}
+#context-meter.warn { color: var(--danger); }
+
+/* Chips under a sent message, aligned with the bubble column. */
+.msg-row.user .attach-chips.sent {
+  justify-content: flex-end;
+  width: auto;
+  max-width: min(680px, 82%);
+  margin: 6px 0 0;         /* below the bubble, hugging its right edge */
+  padding: 0 2px;
+}
+.msg-row.user .attach-chips.sent.wrap { flex-wrap: wrap; }
 
 /* ── Settings modal ── */
 #settings-overlay {
@@ -678,15 +866,26 @@ body {
 }
 .mode-tile.dragging { opacity: 0.35; }
 .mode-tile.drop-target { border-color: var(--accent); }
+.mode-icon { display: flex; align-items: center; justify-content: center; height: 22px; }
+.mode-icon .mi { width: 20px; height: 20px; }
+.mi { width: 18px; height: 18px; flex: none; }
+.mi-emoji { font-size: 19px; line-height: 1; }
+.mi.sm { width: 15px; height: 15px; }
 .mode-emoji { font-size: 19px; line-height: 1.15; }
 .mode-name {
   font-size: 10px;
   line-height: 1.2;
   max-width: 64px;
+  min-width: 0;
+  text-align: center;
+  /* Two lines of fixed height: one long name cannot push the icons out of
+     line with the others, and the full name is in the tooltip. */
+  height: 2.4em;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -915,7 +1114,8 @@ body {
   flex-shrink: 0;
 }
 #head-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-#head-mode { font-size: 13px; font-weight: 600; white-space: nowrap; }
+#head-mode { font-size: 13px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+#head-mode span { overflow: hidden; text-overflow: ellipsis; max-width: 22ch; }
 #head-model {
   font-size: 11px;
   color: var(--text-3);
@@ -997,7 +1197,9 @@ body {
 #editor-overlay {
   display: none;
   position: fixed;
-  inset: 0;
+  /* Ends 12px before the window edge so its scrollbar is not on the resize
+     handle; the strip shows the body background, which is the same colour. */
+  inset: 0 12px 0 0;
   background: var(--bg);
   z-index: 120;
   overflow-y: auto;
@@ -1047,6 +1249,96 @@ body {
 .field-row .field.tiny { flex: 0 0 78px; }
 #e-prompt { min-height: 260px; max-height: none; }
 #e-icon { text-align: center; font-size: 17px; }
+
+/* The popover hangs off its field. */
+.field { position: relative; }
+
+/* Icon picker: a small popover with search and a grid of line icons. */
+.icon-btn {
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.icon-btn:hover { border-color: var(--accent); }
+.icon-btn .mi { width: 19px; height: 19px; }
+.icon-pop {
+  position: absolute;
+  right: 0;
+  z-index: 5;
+  width: min(322px, calc(100vw - 32px));
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+.icon-pop[hidden] { display: none; }
+.icon-search {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--text);
+}
+.icon-grid {
+  display: grid;
+  /* Fixed minimum cell, as many columns as the popover's width allows: with a
+     hard 8 the grid could ask for more width than it had, which produced a
+     horizontal scrollbar and a clipped first column. */
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+  gap: 2px;
+  max-height: 196px;
+  overflow-y: auto;
+  overflow-x: hidden;      /* only the vertical bar, ever */
+  padding-right: 2px;
+  scrollbar-gutter: stable;
+}
+.icon-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.icon-cell:hover { background: var(--surface2); color: var(--text); }
+.icon-cell.on { border-color: var(--accent); color: var(--accent); }
+.icon-cell .mi { width: 18px; height: 18px; }
+.icon-emoji {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.icon-emoji input {
+  width: 64px;
+  padding: 4px 6px;
+  font-size: 15px;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--text);
+}
 .model-row { display: flex; gap: 6px; }
 .model-row select { flex: 1; min-width: 0; }
 .hint-warn { color: #d97706; }
@@ -1130,6 +1422,11 @@ body {
 </head>
 <body>
 
+<div id="boot" role="status" aria-live="polite">
+  <div class="boot-mark">lilchat</div>
+  <div class="boot-line"><span class="boot-dot"></span><span class="boot-text" id="boot-text">Loading…</span></div>
+</div>
+
 <!-- ── Mode sidebar ── -->
 <div id="rail">
   <div id="rail-modes"></div>
@@ -1181,10 +1478,23 @@ body {
       <span id="mode-search-hint"></span>
       <div id="search-status"></div>
     </div>
+    <div id="attach-chips" class="attach-chips" hidden></div>
     <div class="input-row">
+      <button id="attach-btn" title="Attach text files…" aria-label="Attach text files">+</button>
+      <div id="attach-menu" class="attach-menu" hidden>
+        <button type="button" data-attach="files">Files…</button>
+        <button type="button" data-attach="folder">Folder…</button>
+      </div>
       <textarea id="user-input" placeholder="Message…" rows="1" autofocus></textarea>
       <button id="send-btn" title="Send (Enter)">↑</button>
     </div>
+    <div class="context-line">
+      <span id="context-meter"></span>
+      <span id="attach-note"></span>
+    </div>
+    <input type="file" id="attach-input" multiple hidden
+           accept=".md,.markdown,.txt,.text,.rst,.org,.py,.js,.mjs,.ts,.tsx,.jsx,.rb,.go,.rs,.java,.kt,.c,.h,.cc,.cpp,.hpp,.cs,.swift,.php,.lua,.r,.sh,.zsh,.sql,.css,.scss,.html,.htm,.xml,.json,.yaml,.yml,.toml,.ini,.cfg,.conf,.csv,.tsv,.log,.tex,.diff">
+    <input type="file" id="attach-dir" webkitdirectory directory multiple hidden>
   </div>
 </div>
 
@@ -1208,7 +1518,17 @@ body {
         </div>
         <div class="field tiny">
           <label class="field-label">Icon</label>
-          <input type="text" id="e-icon" maxlength="4" placeholder="💬">
+          <button type="button" id="e-icon-btn" class="icon-btn" title="Choose an icon">
+            <span id="e-icon-preview"></span>
+          </button>
+          <div id="icon-pop" class="icon-pop" hidden>
+            <input type="text" id="icon-search" class="icon-search" placeholder="Search icons…" autocomplete="off">
+            <div id="icon-grid" class="icon-grid"></div>
+            <div class="icon-emoji">
+              <span>Use an emoji instead</span>
+              <input type="text" id="e-icon-emoji" maxlength="4" placeholder="💬">
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1224,6 +1544,10 @@ body {
         <div class="field narrow">
           <label class="field-label">Max tokens</label>
           <input type="number" id="e-maxtokens" min="64" max="32768" step="64">
+        </div>
+        <div class="field narrow">
+          <label class="field-label" title="Warn when the conversation plus attachments passes this">Context warn</label>
+          <input type="number" id="e-contextwarn" min="500" max="200000" step="500">
         </div>
       </div>
 
@@ -1423,10 +1747,10 @@ async function apiGet(path) {
   return r.json();
 }
 
-async function apiWrite(path, method, body) {
+async function apiWrite(path, method, body, extraHeaders) {
   const r = await fetch(path, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1', ...(extraHeaders || {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
@@ -1456,6 +1780,26 @@ window.fetch = async (input, init) => {
 
 function mark(name) { uiMarks.push({ name, at: Math.round(performance.now()) }); }
 mark('js-start');
+
+// The loading sheet is in the HTML, so it is on screen before this script
+// runs. If the first render takes longer than 15 s, say where the log is
+// instead of spinning forever.
+const BOOT_HINT_MS = 15000;
+
+setTimeout(() => {
+  const text = document.getElementById('boot-text');
+  if (!text || !document.getElementById('boot') || document.getElementById('boot').classList.contains('gone')) return;
+  text.textContent = 'Still loading. If this takes much longer, quit lilchat and read '
+    + '~/Library/Logs/lilchat/lilchat.log for the reason.';
+}, BOOT_HINT_MS);
+
+function bootDone() {
+  const boot = document.getElementById('boot');
+  if (!boot) return;
+  mark('boot-done');
+  boot.classList.add('gone');
+  setTimeout(() => boot.remove(), 260);
+}
 
 function flushTiming(label) {
   if (!netlog.length && !uiMarks.length) return;
@@ -1511,6 +1855,80 @@ async function withBusy(text, fn) {
   }
 }
 
+
+// ── Icons ─────────────────────────────────────────────────────────────────
+// A small set of flat line icons drawn on a 24×24 grid: single-colour strokes
+// that take currentColor, so they follow the theme. A mode stores either
+// "svg:<name>" or an emoji, so every existing mode keeps working.
+const ICON_LIST = [
+  ['chat', 'chat message bubble talk', 'M4 5h16v10H9l-5 4z'],
+  ['search', 'search find magnifier', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16.5 16.5 21 21'],
+  ['compass', 'compass explore guide', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2.2 4.8-4.8 2.2 2.2-4.8z'],
+  ['book', 'book read learn guide', 'M5 5.5A2.5 2.5 0 0 1 7.5 3H20v15H7.5A2.5 2.5 0 0 0 5 20.5zM5 20.5V5.5M9 7h7M9 11h5'],
+  ['code', 'code dev programming', 'M9 7l-5 5 5 5M15 7l5 5-5 5'],
+  ['pencil', 'pencil write edit note', 'M4 20l1-4L15 6l3 3L8 19zM13 6l3 3M14 20H4'],
+  ['mail', 'mail email inbox', 'M3 6h18v12H3zM3 7l9 6 9-6'],
+  ['heart', 'heart love like', 'M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z'],
+  ['star', 'star favourite rating', 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8-4.3-4.1 5.9-.9z'],
+  ['bolt', 'bolt fast energy', 'M13 3 5 14h6l-1 7 8-11h-6z'],
+  ['globe', 'globe world web', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18'],
+  ['music', 'music audio song', 'M9 18V6l10-2v12M6 18a3 3 0 1 0 0 .01M16 16a3 3 0 1 0 0 .01'],
+  ['camera', 'camera photo picture', 'M4 8h3l2-2h6l2 2h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z'],
+  ['briefcase', 'briefcase work job', 'M3 8h18v12H3zM9 8V6h6v2M3 13h18'],
+  ['home', 'home house', 'M4 11l8-7 8 7v9h-5v-6H9v6H4z'],
+  ['flask', 'flask science lab', 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3'],
+  ['brain', 'brain think ai mind', 'M12 4v16M9 4a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 4 4M15 4a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-4 4'],
+  ['gamepad', 'game play controller', 'M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5 2l-2-2H10l-2 2a3 3 0 0 1-5-2v-1a4 4 0 0 1 4-4zM8 11v3M6.5 12.5h3M15 12h.01M17 13.5h.01'],
+  ['translate', 'translate language', 'M4 6h8M8 6v2c0 4-4 6-4 6M6 10c1 3 4 4 6 4M13 20l4-10 4 10M14.5 17h5'],
+  ['calendar', 'calendar date schedule', 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4'],
+  ['clock', 'clock time', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2'],
+  ['cloud', 'cloud weather storage', 'M7 18h10a4 4 0 0 0 0-8 5.5 5.5 0 0 0-10.5 1.5A3.5 3.5 0 0 0 7 18z'],
+  ['database', 'database data sql', 'M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'],
+  ['download', 'download save', 'M12 4v11M7 11l5 5 5-5M4 20h16'],
+  ['upload', 'upload send', 'M12 20V9M7 13l5-5 5 5M4 4h16'],
+  ['file', 'file document text', 'M6 3h8l4 4v14H6zM14 3v5h4'],
+  ['folder', 'folder files', 'M3 7h6l2 2h10v10H3z'],
+  ['gift', 'gift present', 'M3 9h18v4H3zM4 13h16v8H4zM12 9v12M12 9c-2 0-4-1-4-3a2 2 0 0 1 4 0 2 2 0 0 1 4 0c0 2-2 3-4 3z'],
+  ['key', 'key access secret', 'M15 9a4 4 0 1 1-3 6.9L10 18H8v2H5v-3l6-6'],
+  ['layers', 'layers stack', 'M12 3 3 8l9 5 9-5zM3 12l9 5 9-5M3 16l9 5 9-5'],
+  ['lightbulb', 'idea light', 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3 11v2h6v-2a6 6 0 0 0-3-11z'],
+  ['link', 'link url chain', 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1'],
+  ['lock', 'lock private secure', 'M6 10h12v10H6zM8 10V7a4 4 0 0 1 8 0v3'],
+  ['map', 'map travel place', 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14'],
+  ['mic', 'mic voice record', 'M12 4a3 3 0 0 1 3 3v4a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4'],
+  ['moon', 'moon night dark', 'M20 14a8 8 0 0 1-10-10 8 8 0 1 0 10 10z'],
+  ['sun', 'sun day light', 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19'],
+  ['phone', 'phone call', 'M6 3h5l2 5-3 2a12 12 0 0 0 4 4l2-3 5 2v5h-2A16 16 0 0 1 4 5V3z'],
+  ['pin', 'pin location', 'M12 21s-6-6.2-6-10a6 6 0 0 1 12 0c0 3.8-6 10-6 10zM12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z'],
+  ['robot', 'robot bot assistant', 'M6 8h12v10H6zM9 5h6v3M9 12h.01M15 12h.01M4 11v4M20 11v4'],
+  ['rocket', 'rocket launch', 'M12 3c3 2 5 5 5 9l-3 3H10L7 12c0-4 2-7 5-9zM9 15l-2 5 4-2M15 15l2 5-4-2'],
+  ['settings', 'settings gear options', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12a7 7 0 0 0-.1-1l2-1.5-2-3.5-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.5a7 7 0 0 0-1.7 1l-2.3-1-2 3.5L6.1 11a7 7 0 0 0 0 2l-2 1.5 2 3.5 2.3-1a7 7 0 0 0 1.7 1L10.5 21h4l.4-2.5a7 7 0 0 0 1.7-1l2.3 1 2-3.5-2-1.5c.06-.3.1-.7.1-1z'],
+  ['shield', 'shield safe privacy', 'M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z'],
+  ['tag', 'tag label', 'M4 4h7l9 9-7 7-9-9zM8 8h.01'],
+  ['terminal', 'terminal shell console', 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5'],
+  ['trash', 'trash delete remove', 'M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6'],
+  ['user', 'user person account', 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0'],
+  ['video', 'video film', 'M3 7h12v10H3zM15 11l6-3v8l-6-3'],
+  ['wallet', 'wallet money', 'M3 7h18v12H3zM3 7l3-3h12v3M15 13h3'],
+  ['wrench', 'wrench tool fix', 'M15 3a4 4 0 0 0-3 6.7L4 17.7 6.3 20l8-8A4 4 0 0 0 20 6l-2.5 2.5-2-2z'],
+];
+const ICON_PATHS = Object.fromEntries(ICON_LIST.map(([key, tags, d]) => [key, { tags, d }]));
+
+// "svg:book" -> an inline icon; anything else is an emoji, as before.
+function iconMarkup(icon, cls = 'mi') {
+  const raw = String(icon == null ? '' : icon).trim();
+  if (raw.startsWith('svg:') && ICON_PATHS[raw.slice(4)]) {
+    return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[raw.slice(4)].d}"/></svg>`;
+  }
+  return `<span class="${cls}-emoji">${escHtml(raw || '💬')}</span>`;
+}
+
+// Label of an icon for aria/title use.
+function iconName(icon) {
+  const raw = String(icon == null ? '' : icon).trim();
+  return raw.startsWith('svg:') ? raw.slice(4) : raw;
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 const genId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1531,11 +1949,11 @@ let chatIndex = [];                // [{id, modeId, title, updatedAt, sourceId?}
 const chats = {};                  // full chat bodies, loaded on demand
 let activeModeId = null;
 let activeChatId = null;
-let isStreaming = false;
 let panelCollapsed = false;
 let pendingKeys = { claude: null, openai: null };   // null=unchanged, ''=clear, text=new
 let editorDraft = null;
 let editorIsNew = false;
+let editorIcon = 'svg:chat';
 let modelRequest = 0;
 let dialogCancel = null;
 let statusTimer = null;
@@ -1560,10 +1978,10 @@ function renderRail() {
     tile.className = 'mode-tile' + (m.id === activeModeId ? ' active' : '');
     tile.dataset.id = m.id;
     tile.draggable = true;
-    tile.title = `${m.name} — ${m.provider}${m.model ? ' · ' + m.model : ''}`;
+    tile.title = `${m.name} — ${m.provider}${m.model ? ' · ' + m.model : ''} (${iconName(m.icon)})`;
     tile.innerHTML = `
-      <span class="mode-emoji">${escHtml(m.icon || '💬')}</span>
-      <span class="mode-name">${escHtml(m.name)}</span>`;
+      <span class="mode-icon">${iconMarkup(m.icon)}</span>
+      <span class="mode-name" title="${escHtml(m.name)}">${escHtml(m.name)}</span>`;
 
     tile.addEventListener('click', () => {
       if (m.id === activeModeId) setPanelCollapsed(!panelCollapsed);
@@ -1679,8 +2097,8 @@ async function saveUi() {
 function updateHeader() {
   const m = activeMode();
   if (!m) return;
-  $('panel-mode-name').textContent = `${m.icon || ''} ${m.name}`.trim();
-  $('head-mode').textContent = `${m.icon || ''} ${m.name}`.trim();
+  $('panel-mode-name').innerHTML = `${iconMarkup(m.icon, 'mi sm')}<span>${escHtml(m.name)}</span>`;
+  $('head-mode').innerHTML = `${iconMarkup(m.icon, 'mi sm')}<span>${escHtml(m.name)}</span>`;
   const providerName = { lan: 'Local', claude: 'Claude', openai: 'OpenAI' }[m.provider] || m.provider;
   $('head-model').textContent = m.model ? `${providerName} · ${m.model}` : providerName;
   $('model-banner').classList.toggle('show', !m.model);
@@ -1771,22 +2189,43 @@ function folderRow(folder, items) {
   const row = document.createElement('div');
   row.className = 'folder-row';
   row.dataset.folder = folder.id;
+  row.draggable = true;
   row.innerHTML = `
     <span class="folder-caret">${folder.open ? '▾' : '▸'}</span>
     <span class="folder-name">${escHtml(folder.name)}</span>
     <span class="folder-count">${items.length}</span>
-    <button class="folder-act" data-fact="rename" title="Rename folder">✎</button>
-    <button class="folder-act del" data-fact="delete" title="Delete folder">✕</button>`;
+    <button class="folder-act" data-fact="menu" title="Folder menu">⋯</button>`;
 
   row.addEventListener('click', e => {
     const act = e.target.closest('.folder-act');
     if (act) {
       e.stopPropagation();
-      if (act.dataset.fact === 'rename') renameFolder(folder.id);
-      else deleteFolder(folder.id);
+      folderMenu(folder);
       return;
     }
     toggleFolder(folder.id);
+  });
+
+  // Drag a folder header onto another to reorder the list.
+  row.addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/lilchat-folder', folder.id);
+    e.dataTransfer.effectAllowed = 'move';
+    row.classList.add('dragging');
+  });
+  row.addEventListener('dragend', () => row.classList.remove('dragging'));
+  row.addEventListener('dragover', e => {
+    if (![...e.dataTransfer.types].includes('text/lilchat-folder')) return;
+    e.preventDefault();
+    row.classList.add('drop-target');
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+  row.addEventListener('drop', e => {
+    const fid = e.dataTransfer.getData('text/lilchat-folder');
+    if (!fid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    row.classList.remove('drop-target');
+    if (fid !== folder.id) reorderFolder(fid, folder.id);
   });
 
   row.addEventListener('dragover', e => {
@@ -1837,6 +2276,53 @@ function chatRow(entry, inFolder) {
 }
 
 // ── Folders ───────────────────────────────────────────────────────────────
+// One menu per folder: move it, rename it, delete it.
+async function folderMenu(folder) {
+  const mode = activeMode();
+  const folders = (mode && mode.folders) || [];
+  const i = folders.findIndex(f => f.id === folder.id);
+  const res = await askDialog({
+    title: `Folder “${folder.name}”`,
+    bodyHTML: `<p class="field-hint">${i + 1} of ${folders.length} in this mode. Drag the folder header to move it anywhere.</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Move up', value: 'up' },
+      { label: 'Move down', value: 'down' },
+      { label: 'Rename…', value: 'rename' },
+      { label: 'Delete', value: 'delete', danger: true },
+    ],
+  });
+  if (!res) return;
+  if (res.action === 'up') await moveFolderBy(folder.id, -1);
+  else if (res.action === 'down') await moveFolderBy(folder.id, 1);
+  else if (res.action === 'rename') renameFolder(folder.id);
+  else if (res.action === 'delete') deleteFolder(folder.id);
+}
+
+// Folders are stored in order on the mode, so this is just an array move.
+async function reorderFolder(fromId, toId) {
+  const mode = activeMode();
+  if (!mode) return;
+  const folders = [...(mode.folders || [])];
+  const from = folders.findIndex(f => f.id === fromId);
+  const to = folders.findIndex(f => f.id === toId);
+  if (from < 0 || to < 0 || from === to) return;
+  const [moved] = folders.splice(from, 1);
+  folders.splice(to, 0, moved);
+  await saveModeFolders(folders);
+}
+
+async function moveFolderBy(folderId, delta) {
+  const mode = activeMode();
+  if (!mode) return;
+  const folders = [...(mode.folders || [])];
+  const i = folders.findIndex(f => f.id === folderId);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= folders.length) return;
+  [folders[i], folders[j]] = [folders[j], folders[i]];
+  await saveModeFolders(folders);
+}
+
 async function saveModeFolders(folders) {
   const mode = activeMode();
   if (!mode) return;
@@ -2018,6 +2504,8 @@ async function openChat(id) {
     return appendStatus('Could not open chat: ' + e.message, true);
   }
   mark('chat-loaded');
+  pendingAttachments = [];
+  renderAttachChips();
   activeChatId = id;
   renderChatList();
   renderMessages();
@@ -2055,6 +2543,8 @@ function newChat() {
 }
 
 function clearMessages() {
+  pendingAttachments = [];
+  renderAttachChips();
   const m = activeMode();
   followBottom = true;
   showLatest(false);
@@ -2124,15 +2614,17 @@ function renderMessages() {
   const frag = document.createDocumentFragment();
   chat.messages.forEach(m => {
     if (m.callout) { appendCallout(m, frag); return; }
-    const bubble = appendBubble(m.role, m.content, m.sources || [], frag);
+    const bubble = appendBubble(m.role, m.content, m.sources || [], frag, m);
     if (m.role === 'assistant') decorateReply(bubble, m);
     if (m.search) appendSearchNote(m.search.query, m.search.results || [], m.search, frag);
   });
   msgs.appendChild(frag);
   jumpToBottom(false);
+  renderContextMeter();
 }
 
-function appendBubble(role, content, sources = [], container = null) {
+// `files` is a message object (saved chats) or a plain list (a just-sent turn).
+function appendBubble(role, content, sources = [], container = null, files = null) {
   removeEmpty();
   const row = document.createElement('div');
   row.className = `msg-row ${role}`;
@@ -2147,6 +2639,11 @@ function appendBubble(role, content, sources = [], container = null) {
   }
 
   row.appendChild(bubble);
+  if (files) {
+    const list = Array.isArray(files) ? files : filesOf(files);
+    const owner = Array.isArray(files) ? null : files;
+    if (list.length) renderAttachmentChips(row, list, owner);
+  }
   (container || $('messages')).appendChild(row);
   if (!container) scrollBottom();
   return bubble;
@@ -2219,14 +2716,31 @@ function decorateReply(bubble, m) {
     note.className = 'truncated-note';
     const label = document.createElement('span');
     label.textContent = `Stopped at the ${m.limitTokens || ''}-token limit`;
-    const btn = document.createElement('button');
-    btn.className = 'continue-btn';
-    btn.type = 'button';
-    btn.textContent = 'Continue';
-    btn.addEventListener('click', () => send('Continue'));
-    note.append(label, btn);
+    note.append(label, continueButton(m));
     row.appendChild(note);
   }
+
+  if (m && m.stopped) {
+    const note = document.createElement('div');
+    note.className = 'truncated-note';
+    note.title = 'You stopped this reply. The next message starts fresh unless you press Continue.';
+    const label = document.createElement('span');
+    label.textContent = 'Stopped';
+    note.append(label, continueButton(m));
+    row.appendChild(note);
+  }
+}
+
+// Continue re-sends a plain "Continue" turn. For a stopped reply the partial
+// text is put back into the history for that one request, so the model picks
+// up where it left off — and only then.
+function continueButton(message) {
+  const btn = document.createElement('button');
+  btn.className = 'continue-btn';
+  btn.type = 'button';
+  btn.textContent = 'Continue';
+  btn.addEventListener('click', () => send('Continue'));
+  return btn;
 }
 
 function appendSearchNote(query, results, meta = {}, container = null) {
@@ -2274,7 +2788,12 @@ function appendSearchNote(query, results, meta = {}, container = null) {
     const line = document.createElement('div');
     line.className = 'search-note-page';
     line.textContent = `Read ${meta.page.host} page (~${meta.page.tokens} tokens)`;
-    line.title = `${meta.page.url}\nkept the first ${READ_CHARS} characters as readable text`;
+    const skipped = (meta.page.skipped || []).filter(s => s.host !== meta.page.host);
+    if (skipped.length) {
+      line.textContent += ` — skipped ${skipped.map(s => s.host).join(', ')}`;
+    }
+    line.title = `${meta.page.url}\nkept the first ${READ_CHARS} characters as readable text`
+      + (skipped.length ? `\n\nskipped:\n${skipped.map(s => `${s.host} ${s.url}: ${s.text}`).join('\n')}` : '');
     box.appendChild(line);
   } else if (meta.pageError) {
     const line = document.createElement('div');
@@ -2553,11 +3072,36 @@ function fetchReason(err) {
   return { blocked: false, text: m ? `could not be read (${m})` : 'could not be read' };
 }
 
-// Read the page of the most authoritative result, so the model sees figures
-// and not just snippets. At most two domains are tried; refusals are
-// remembered for the session so a blocked site is not hit again and again.
-async function readPage(results) {
-  const ordered = results.filter(r => r.auth).concat(results.filter(r => !r.auth));
+// A numeric question (a CPI print, a price, a rate, a score) needs a page
+// that actually contains numbers. A landing page reads as "no figure found",
+// which is technically true and useless.
+const NUMERIC_QUERY = /\b(cpi|inflation|price|prices|cost|costs|rate|rates|score|scores|salary|wage|wages|revenue|earnings|gdp|unemployment|percent|percentage|tax|tariff|deficit|budget|population|temperature|distance|speed|height|weight|age|data|figures?|numbers?|statistics?|most recent|latest|current|recent|report|release|print|reading|how high|how low|how much|how many)\b/i;
+
+// A figure, not just a number: a percentage, a money amount or a decimal.
+// Bare integers are dates, table numbers and page furniture, and accepting
+// them is how a landing page with no data got read as if it had some.
+const NUMERIC_TEXT = /(\d[\d,.]*\s?%|\$\s?\d|\b\d+\.\d+\b)/;
+
+const looksNumeric = q => NUMERIC_QUERY.test(String(q || ''));
+const hasFigures = text => NUMERIC_TEXT.test(String(text || ''));
+
+// Candidates in preference order: authoritative first, and for a numeric
+// question, the ones whose snippet already carries a figure come first.
+function readCandidates(results, numeric) {
+  const order = results.filter(r => r.auth).concat(results.filter(r => !r.auth));
+  if (!numeric) return order;
+  return order
+    .map((r, i) => ({ r, i, hit: hasFigures(`${r.title || ''} ${r.content || ''}`) ? 1 : 0 }))
+    .sort((a, b) => (b.hit - a.hit) || (a.i - b.i))
+    .map(x => x.r);
+}
+
+// Read the page of the most promising result, so the model sees figures and
+// not just snippets. At most two pages are tried; refusals are remembered for
+// the session so a blocked site is not hit again and again.
+async function readPage(results, query) {
+  const numeric = looksNumeric(query);
+  const ordered = readCandidates(results, numeric);
   const tried = [];
   const failures = [];
 
@@ -2578,6 +3122,10 @@ async function readPage(results) {
       if (text.length < 200) {
         failures.push({ host, url: r.url, text: 'had no readable text' });
         continue;
+      }
+      if (numeric && !hasFigures(text)) {
+        failures.push({ host, url: r.url, text: 'had no figures for this question' });
+        continue;                       // worth one more page
       }
       const cut = text.slice(0, READ_CHARS);
       return { page: { host, url: r.url, text: cut, tokens: Math.round(cut.length / 4) }, failures };
@@ -2624,10 +3172,11 @@ async function runSearch(original) {
 
   let page = null;
   if (mode.readTop) {
-    const read = await readPage(results);
+    const read = await readPage(results, original);
     page = read.page || null;
     if (page) {
-      meta.page = { host: page.host, tokens: page.tokens, url: page.url };
+      meta.page = { host: page.host, tokens: page.tokens, url: page.url,
+                    skipped: read.failures };
     } else if (read.failures.length) {
       // Say what actually happened: a 403 is not "no readable text".
       meta.pageError = {
@@ -2685,9 +3234,29 @@ function setSearchStatus(text, kind, sticky) {
 }
 
 // ── URL fetch ─────────────────────────────────────────────────────────────
+// Localhost and private-network addresses are never fetched automatically:
+// pasting lilchat's own /fetch URL used to fetch lilchat, and a link to a
+// router page should not be opened by the app on your behalf.
+const PRIVATE_HOST_RE = /^(localhost|127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|\[?::1\]?$)/i;
+
+function isPrivateHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (!h) return true;
+  if (PRIVATE_HOST_RE.test(h)) return true;
+  if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return true;
+  return false;
+}
+
 function extractUrl(text) {
-  const m = text.match(/https?:\/\/[^\s]+/);
-  return m ? m[0] : null;
+  const m = String(text || '').match(/https?:\/\/[^\s]+/);
+  if (!m) return null;
+  try {
+    const u = new URL(m[0]);
+    if (isPrivateHost(u.hostname)) return null;
+  } catch {
+    return null;
+  }
+  return m[0];
 }
 
 // Throws with the server's reason ("HTTP 403", "no readable text", …) so the
@@ -2748,7 +3317,7 @@ async function upstreamError(resp) {
 // reporting; if the server complains, stop asking for the rest of the session.
 let usageOptIn = null;
 
-async function callClaude(mode, messages, onChunk) {
+async function callClaude(mode, messages, onChunk, signal) {
   const body = { model: mode.model, max_tokens: mode.maxTokens || 1024, messages, stream: true };
   const sys = systemText(mode);
   if (sys) body.system = sys;
@@ -2757,13 +3326,14 @@ async function callClaude(mode, messages, onChunk) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
+    signal,
   });
   if (!resp.ok) throw new Error(await upstreamError(resp));
   return streamSSE(resp, onChunk,
     evt => evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' ? evt.delta.text : null);
 }
 
-async function callOpenAICompat(mode, messages, onChunk, endpoint) {
+async function callOpenAICompat(mode, messages, onChunk, endpoint, signal) {
   const sys = systemText(mode);
   const buildBody = () => {
     const body = {
@@ -2787,6 +3357,7 @@ async function callOpenAICompat(mode, messages, onChunk, endpoint) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Lilchat': '1' },
     body: JSON.stringify(body),
+    signal,
   });
 
   let resp = await post(buildBody());
@@ -2835,7 +3406,364 @@ async function streamSSE(resp, onChunk, extract) {
   return { finish, usage };
 }
 
-// ── Send ──────────────────────────────────────────────────────────────────
+
+// ── Attachments ───────────────────────────────────────────────────────────
+// Files are read only after a picker returns them: the native dialog in the
+// app, or the browser's own file input on a LAN client. Nothing is sent until
+// you press Send, and nothing is ever read from a path you did not choose.
+const ATTACH_MAX_BYTES = 200_000;
+const ATTACH_MAX_FILES = 20;
+const ATTACH_MAX_CHARS = 30_000;
+const ATTACH_EXTS = new Set((
+  'md markdown txt text rst org py js mjs cjs ts tsx jsx rb go rs java kt c h cc cpp ' +
+  'hpp cs swift m php pl lua r jl sh bash zsh fish sql css scss sass less html htm xml ' +
+  'json jsonc yaml yml toml ini cfg conf csv tsv log env tex bib diff patch graphql ' +
+  'proto vue svelte'
+).split(' ').map(e => '.' + e));
+const ATTACH_BINARY = new Set((
+  'pdf doc docx xls xlsx ppt pptx rtf pages numbers key odt zip gz tar bz2 xz 7z ' +
+  'png jpg jpeg gif webp heic tif tiff bmp ico icns mp3 wav flac m4a aac ogg mp4 mov ' +
+  'mkv avi webm dmg pkg exe bin so dylib o a class jar pyc db sqlite woff woff2 ttf otf ' +
+  'sketch fig psd ai'
+).split(' ').map(e => '.' + e));
+
+let pendingAttachments = [];       // [{name, text, chars, tokens}]
+
+const attachExt = name => {
+  const base = String(name).toLowerCase().split('/').pop();
+  if (base === 'dockerfile' || base === 'makefile') return '.' + base;
+  const i = base.lastIndexOf('.');
+  return i > 0 ? base.slice(i) : '';
+};
+
+function attachSkipReason(name, size, relPath = '') {
+  const parts = String(relPath || name).split('/');
+  if (parts.some(p => p.startsWith('.'))) return 'hidden file';
+  if (parts.some(p => ['node_modules', '.git', '__pycache__', '.venv', 'dist', 'build'].includes(p)))
+    return 'inside a build or dependency folder';
+  const ext = attachExt(name);
+  if (ATTACH_BINARY.has(ext)) return `${ext} files are not text (no PDF or Office support yet)`;
+  if (!ATTACH_EXTS.has(ext)) return 'not a text file';
+  if (size > ATTACH_MAX_BYTES) return `larger than ${ATTACH_MAX_BYTES / 1000} KB`;
+  if (!size) return 'empty file';
+  return null;
+}
+
+function attachWith(items, skipped) {
+  let added = 0;
+  let total = pendingAttachments.reduce((n, a) => n + a.chars, 0);
+
+  for (const item of items) {
+    if (pendingAttachments.length >= ATTACH_MAX_FILES) {
+      skipped.push({ name: item.name, reason: `only ${ATTACH_MAX_FILES} files at a time` });
+      continue;
+    }
+    if (pendingAttachments.some(a => a.name === item.name)) {
+      skipped.push({ name: item.name, reason: 'already attached' });
+      continue;
+    }
+    if (total + item.chars > ATTACH_MAX_CHARS) {
+      skipped.push({ name: item.name, reason: `over the ${ATTACH_MAX_CHARS.toLocaleString()} character limit` });
+      continue;
+    }
+    total += item.chars;
+    pendingAttachments.push(item);
+    added++;
+  }
+
+  renderAttachChips();
+  const bits = [];
+  if (added) bits.push(`${added} file${added === 1 ? '' : 's'} attached`);
+  if (skipped.length) {
+    const first = skipped.slice(0, 3).map(s => `${s.name} (${s.reason})`).join(', ');
+    bits.push(`${skipped.length} skipped: ${first}${skipped.length > 3 ? '…' : ''}`);
+  }
+  $('attach-note').textContent = bits.join(' · ');
+  $('attach-note').title = skipped.map(s => `${s.name}: ${s.reason}`).join('\n');
+}
+
+function renderAttachChips() {
+  const box = $('attach-chips');
+  box.innerHTML = '';
+  box.hidden = !pendingAttachments.length;
+  pendingAttachments.forEach((file, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'attach-chip';
+    chip.title = `${file.name} — ${file.chars.toLocaleString()} characters`;
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    name.textContent = file.name;
+    const tokens = document.createElement('span');
+    tokens.className = 'chip-tokens';
+    tokens.textContent = `~${file.tokens} tokens`;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.title = 'Remove attachment';
+    del.textContent = '✕';
+    del.addEventListener('click', () => {
+      pendingAttachments.splice(i, 1);
+      renderAttachChips();
+      $('attach-note').textContent = '';
+    });
+    chip.append(name, tokens, del);
+    box.appendChild(chip);
+  });
+  renderContextMeter();
+}
+
+// A plain browser (or a LAN client) has no native dialog: use the page's own
+// file inputs, which also only ever hand over what the user chose.
+function filesFromInput(fileList, withPaths) {
+  const items = [];
+  const skipped = [];
+  for (const file of fileList) {
+    const rel = withPaths ? (file.webkitRelativePath || file.name) : file.name;
+    if (withPaths && rel.split('/').length > 3) continue;   // three levels deep
+    const reason = attachSkipReason(file.name, file.size, withPaths ? rel : '');
+    if (reason) { skipped.push({ name: rel, reason }); continue; }
+    items.push({ file, name: rel });
+  }
+  return { items, skipped };
+}
+
+async function readFallback(input, withPaths) {
+  const chosen = [...(input.files || [])];
+  input.value = '';
+  if (!chosen.length) return;
+  const { items, skipped } = filesFromInput(chosen, withPaths);
+  const read = [];
+  for (const { file, name } of items) {
+    try {
+      const text = (await file.text()).replace(/\r\n/g, '\n');
+      read.push({ name, text, chars: text.length, tokens: Math.max(1, Math.round(text.length / 4)) });
+    } catch (e) {
+      skipped.push({ name, reason: 'could not be read' });
+    }
+  }
+  attachWith(read, skipped);
+}
+
+async function attachFiles() {
+  const api = window.pywebview && window.pywebview.api;
+  if (api && api.pick_files) {
+    const out = await api.pick_files();
+    if (!out || out.cancelled) return;
+    attachWith(out.files || [], out.skipped || []);
+  } else {
+    $('attach-input').click();
+  }
+}
+
+async function attachFolder() {
+  const api = window.pywebview && window.pywebview.api;
+  if (api && api.pick_folder) {
+    const out = await api.pick_folder();
+    if (!out || out.cancelled) return;
+    reviewFolder(out);
+  } else {
+    $('attach-dir').click();
+  }
+}
+
+// A folder is reviewed before any of it is attached: files with checkboxes,
+// tokens per file and a total, capped at 20 files and 30,000 characters.
+function reviewFolder(found) {
+  const files = (found.files || []).slice(0, ATTACH_MAX_FILES);
+  if (!files.length) {
+    $('attach-note').textContent = `No text files in ${found.root || 'that folder'}.`;
+    return;
+  }
+  const rows = files.map((f, i) => `
+    <label class="check-row">
+      <input type="checkbox" id="pick${i}" checked>
+      <span>${escHtml(f.name)} <span class="field-hint">~${f.tokens} tokens</span></span>
+    </label>`).join('');
+  const skipped = (found.skipped || []).slice(0, 5)
+    .map(s => `<div class="field-hint">${escHtml(s.name)}: ${escHtml(s.reason)}</div>`).join('');
+
+  askDialog({
+    title: `Add files from ${found.root || 'folder'}?`,
+    bodyHTML: `<p class="field-hint">${files.length} text file${files.length === 1 ? '' : 's'}, ~${found.tokens || 0} tokens${found.cut_off ? ', list cut at 20 files' : ''}.</p>
+      <div style="max-height:220px;overflow:auto">${rows}</div>
+      ${skipped ? `<div style="margin-top:8px">${skipped}</div>` : ''}`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Attach selected', value: 'add', primary: true },
+    ],
+  }).then(res => {
+    if (!res || res.action !== 'add') return;
+    const chosen = files.filter((f, i) => res.form[`pick${i}`]);
+    if (!chosen.length) return;
+    attachWith(chosen, found.skipped || []);
+  });
+}
+
+// A file's text travels with the message that carried it, so every later
+// request in the chat can include it exactly as it was first sent.
+const MAX_FILE_TEXT = 30000;        // per file, the same cap the server keeps
+
+function filesOf(m) {
+  if (!m) return [];
+  return m.files || m.attachments || [];      // `attachments` predates the text
+}
+
+// The exact block a request carries for one message. Files the user removed
+// from context are skipped; everything else is sent byte for byte.
+function filesBlock(m) {
+  return filesOf(m)
+    .filter(f => f && !f.removed && typeof f.text === 'string' && f.text)
+    .map(f => `\n\n--- File: ${f.name} ---\n${f.text}`)
+    .join('');
+}
+
+function fileTokens(f) {
+  if (f && typeof f.text === 'string') return Math.max(1, Math.round(f.text.length / 4));
+  return f && f.tokens ? f.tokens : 0;
+}
+
+function renderAttachmentChips(row, list, owner = null) {
+  if (!list || !list.length) return;
+  const box = document.createElement('div');
+  box.className = 'attach-chips sent';
+  const chips = list.map(f => makeFileChip(f, owner));
+  chips.forEach(c => box.appendChild(c));
+
+  if (owner) {
+    // Clicking a chip shows the text that went with that turn; the ✕ takes the
+    // file out of FUTURE requests only — the chat keeps the text either way.
+    const viewer = document.createElement('pre');
+    viewer.className = 'chip-text';
+    viewer.hidden = true;
+    box.addEventListener('click', e => {
+      if (e.target.closest('.chip-toggle')) return;
+      const chip = e.target.closest('.attach-chip');
+      if (!chip) return;
+      const f = list[chip.dataset.i];
+      if (!f || typeof f.text !== 'string') return;
+      const open = box.querySelector('.attach-chip.open');
+      if (open === chip) { chip.classList.remove('open'); viewer.hidden = true; return; }
+      if (open) open.classList.remove('open');
+      chip.classList.add('open');
+      viewer.textContent = f.text;
+      viewer.hidden = false;
+    });
+    row.appendChild(box);
+    row.appendChild(viewer);
+    return;
+  }
+  row.appendChild(box);
+}
+
+function makeFileChip(f, owner) {
+  const i = filesOf(owner).indexOf(f);
+  const chip = document.createElement('span');
+  chip.className = 'attach-chip' + (f.removed ? ' off' : '');
+  if (owner && typeof f.text === 'string') chip.classList.add('viewable');
+  if (i >= 0) chip.dataset.i = String(i);
+  chip.title = owner && typeof f.text === 'string'
+    ? `${f.name} — ~${f.tokens} tokens. Click to see the text that was sent.`
+    : `${f.name} — ~${f.tokens} tokens`;
+
+  const name = document.createElement('span');
+  name.className = 'chip-name';
+  name.textContent = f.name;
+  const tokens = document.createElement('span');
+  tokens.className = 'chip-tokens';
+  tokens.textContent = `~${f.tokens}`;
+  chip.append(name, tokens);
+
+  if (f.removed) {
+    const flag = document.createElement('span');
+    flag.className = 'chip-flag';
+    flag.textContent = 'removed';
+    chip.appendChild(flag);
+  }
+
+  if (owner && typeof f.text === 'string') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip-toggle';
+    btn.textContent = f.removed ? '\u21ba' : '\u2715';
+    btn.title = f.removed
+      ? 'Put this file back into future requests'
+      : 'Remove this file from future requests (the chat keeps the text)';
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      f.removed = !f.removed;
+      chip.classList.toggle('off', !!f.removed);
+      btn.textContent = f.removed ? '\u21ba' : '\u2715';
+      btn.title = f.removed
+        ? 'Put this file back into future requests'
+        : 'Remove this file from future requests (the chat keeps the text)';
+      const flag = chip.querySelector('.chip-flag');
+      if (f.removed && !flag) {
+        const tag = document.createElement('span');
+        tag.className = 'chip-flag';
+        tag.textContent = 'removed';
+        chip.appendChild(tag);
+      } else if (!f.removed && flag) {
+        flag.remove();
+      }
+      const chat = activeChatId ? chats[activeChatId] : null;
+      if (chat) persistChat(chat).catch(() => {});
+      renderContextMeter();
+    });
+    chip.appendChild(btn);
+  }
+  return chip;
+}
+
+function contextTokens() {
+  const chat = activeChatId ? chats[activeChatId] : null;
+  if (!chat) return 0;
+  return chat.messages.reduce((n, m) => {
+    if (m.local) return n;
+    const files = filesOf(m).reduce((k, f) => k + (f.removed ? 0 : fileTokens(f)), 0);
+    return n + Math.round(String(m.content || '').length / 4) + files;
+  }, 0);
+}
+
+function renderContextMeter() {
+  const el = $('context-meter');
+  if (!el) return;
+  const chat = activeChatId ? chats[activeChatId] : null;
+  if (!chat && !pendingAttachments.length) { el.textContent = ''; el.className = ''; return; }
+  const mode = activeMode();
+  const warnAt = (mode && mode.contextWarn) || 6000;
+  const tokens = (chat ? contextTokens() : 0)
+                + pendingAttachments.reduce((n, a) => n + a.tokens, 0);
+  el.textContent = `~${tokens.toLocaleString()} tokens in context`;
+  el.className = tokens > warnAt ? 'warn' : '';
+  el.title = tokens > warnAt
+    ? `Past this mode's ${warnAt.toLocaleString()}-token warning: long prompts slow local models.`
+    : `This mode warns past ${warnAt.toLocaleString()} tokens.`;
+}
+
+// ── Send / stop ───────────────────────────────────────────────────────────
+let abortCtl = null;          // the fetch controller for the reply in flight
+let isStreaming = false;
+let sendSeq = 0;
+
+function setSendMode(streaming) {
+  const btn = $('send-btn');
+  btn.textContent = streaming ? '■' : '↑';
+  btn.title = streaming ? 'Stop (Esc)' : 'Send (Enter)';
+  btn.classList.toggle('stop', streaming);
+  btn.disabled = false;       // a streaming reply always offers Stop
+}
+
+// Stop the reply now: abort the request, drop the button back to Send and
+// free the composer. The partial text is kept by send()'s tail.
+function stopGeneration() {
+  if (!isStreaming) return;
+  if (abortCtl) {
+    try { abortCtl.abort(); } catch { /* already gone */ }
+  }
+  isStreaming = false;
+  setSendMode(false);
+  $('user-input').focus();
+}
+
 function applyReplyMeta(msg, result, mode) {
   const usage = result && result.usage;
   const exact = usage ? (usage.completion_tokens ?? usage.output_tokens) : null;
@@ -2852,6 +3780,7 @@ function applyReplyMeta(msg, result, mode) {
 
 async function send(textOverride) {
   if (isStreaming) return;
+  const mySend = ++sendSeq;
   const input = $('user-input');
   const forced = typeof textOverride === 'string';
   const text = (forced ? textOverride : input.value).trim();
@@ -2874,8 +3803,15 @@ async function send(textOverride) {
     input.value = '';
     autoResize();
   }
+
+  // What was attached when you pressed Send goes with this message only.
+  const sentFiles = pendingAttachments.slice();
+  pendingAttachments = [];
+  renderAttachChips();
   isStreaming = true;
-  $('send-btn').disabled = true;
+  setSendMode(true);
+  const ctl = new AbortController();
+  abortCtl = ctl;
   setSearchStatus('');
 
   if (!activeChatId) {
@@ -2892,12 +3828,26 @@ async function send(textOverride) {
 
   const chat = chats[activeChatId];
   chat.modeId = mode.id;
-  chat.messages.push({ role: 'user', content: text });
-  appendBubble('user', text);
+  // The file text is stored on the message, not just its name and size: only
+  // the text lets the next request in this chat include it again. Capped per
+  // file so one message cannot bloat the chat file.
+  const savedFiles = sentFiles.map(f => ({
+    name: f.name,
+    text: String(f.text || '').slice(0, MAX_FILE_TEXT),
+    chars: f.chars,
+    tokens: f.tokens,
+  }));
+  const userMsg = {
+    role: 'user',
+    content: text,
+    ...(savedFiles.length ? { files: savedFiles } : {}),
+  };
+  chat.messages.push(userMsg);
+  appendBubble('user', text, [], null, userMsg);
   await persistChat(chat).catch(e => console.warn('could not save chat:', e));
 
   let sources = [];
-  let apiContent = text;
+  let apiContent = text + filesBlock(userMsg);
   const detectedUrl = extractUrl(text);
   const searchOn = mode.search && !!settings.searxngUrl;
 
@@ -2923,15 +3873,32 @@ async function send(textOverride) {
     if (r) { apiContent = r.ctx; sources = r.sources; }
   }
 
+  // Every real turn goes in, including a reply the user stopped: dropping it
+  // left two user turns in a row, and the model answered the earlier one all
+  // over again. The text is sent exactly as it was left — never appended to.
+  // Every earlier turn carries its own attachments again, exactly as sent.
   const apiMsgs = chat.messages
     .slice(0, -1)
     .filter(m => !m.local)
-    .map(m => ({ role: m.role, content: m.content }));
-  apiMsgs.push({ role: 'user', content: apiContent });
+    .map(m => ({ role: m.role, content: String(m.content || '') + filesBlock(m) }));
+  apiMsgs.push({ role: 'user', content: apiContent });   // always ends on the user
+
+  // Roles must alternate. A stop before the first token leaves no assistant
+  // turn at all, so merge any run of same-role messages instead of sending
+  // two user turns back to back.
+  for (let i = apiMsgs.length - 1; i > 0; i--) {
+    if (apiMsgs[i].role === apiMsgs[i - 1].role) {
+      apiMsgs[i - 1].content = `${apiMsgs[i - 1].content}\n\n${apiMsgs[i].content}`;
+      apiMsgs.splice(i, 1);
+    }
+  }
 
   showTyping();
   let full = '';
   let bubble = null;
+
+  let result = null;
+  let failure = null;
 
   try {
     const onChunk = chunk => {
@@ -2942,28 +3909,55 @@ async function send(textOverride) {
       scrollBottom();
     };
 
-    let result;
-    if (mode.provider === 'claude') result = await callClaude(mode, apiMsgs, onChunk);
-    else if (mode.provider === 'openai') result = await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions');
-    else result = await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions');
-
-    hideTyping();
-    const reply = { role: 'assistant', content: full, sources };
-    applyReplyMeta(reply, result, mode);
-    chat.messages.push(reply);
-    await persistChat(chat);
-    if (bubble) decorateReply(bubble, reply);
+    const sig = ctl.signal;
+    if (mode.provider === 'claude') result = await callClaude(mode, apiMsgs, onChunk, sig);
+    else if (mode.provider === 'openai') result = await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions', sig);
+    else result = await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions', sig);
   } catch (err) {
-    hideTyping();
-    appendStatus('Error: ' + err.message, true);
+    // An abort is not an error: it is the user pressing Stop.
+    if (!(err && err.name === 'AbortError') && !ctl.signal.aborted) failure = err;
+  }
+
+  hideTyping();
+  const wasStopped = ctl.signal.aborted;
+
+  // Only the newest send owns the composer state; a stopped reply that is
+  // still unwinding must not undo a new one.
+  if (mySend === sendSeq) {
+    isStreaming = false;
+    abortCtl = null;
+    setSendMode(false);
+    input.focus();
+  }
+
+  if (failure) {
+    appendStatus('Error: ' + failure.message, true);
     chat.messages.pop();
     await persistChat(chat).catch(() => {});
     refreshStatus(false);            // the server may have just gone away
+    return;
   }
 
-  isStreaming = false;
-  $('send-btn').disabled = false;
-  input.focus();
+  if (wasStopped) {
+    // Keep what arrived, say so, and offer Continue — the same note the
+    // token-limit case uses.
+    if (full.trim()) {
+      const reply = { role: 'assistant', content: full, sources, stopped: true };
+      chat.messages.push(reply);
+      await persistChat(chat).catch(() => {});
+      if (bubble) decorateReply(bubble, reply);
+    } else {
+      appendStatus('Stopped before the reply started.', false);
+    }
+    return;
+  }
+
+  const reply = { role: 'assistant', content: full, sources };
+  applyReplyMeta(reply, result, mode);
+  chat.messages.push(reply);
+  await persistChat(chat);
+  if (bubble) decorateReply(bubble, reply);
+  renderContextMeter();
 }
 
 // ── Mode editor ───────────────────────────────────────────────────────────
@@ -3103,9 +4097,12 @@ function openEditor(modeId) {
 
   $('editor-title').textContent = editorIsNew ? 'New mode' : 'Edit mode';
   $('e-name').value = editorDraft.name || '';
-  $('e-icon').value = editorDraft.icon || '💬';
+  editorIcon = editorDraft.icon || 'svg:chat';
+  paintIconChoice();
+  $('icon-pop').hidden = true;
   $('e-provider').value = editorDraft.provider || 'lan';
   $('e-maxtokens').value = editorDraft.maxTokens || 1024;
+  $('e-contextwarn').value = editorDraft.contextWarn || 6000;
   $('e-search').checked = !!editorDraft.search;
   $('e-readtop').checked = !!editorDraft.readTop;
   $('e-thinking').checked = !!editorDraft.thinking;
@@ -3124,8 +4121,69 @@ function openEditor(modeId) {
 
 function closeEditor() {
   $('editor-overlay').classList.remove('open');
+  $('icon-pop').hidden = true;
   editorDraft = null;
 }
+
+// ── icon picker ───────────────────────────────────────────────────────────
+function paintIconChoice() {
+  $('e-icon-preview').innerHTML = iconMarkup(editorIcon, 'mi');
+  $('e-icon-btn').title = `Icon: ${iconName(editorIcon)}`;
+  const emoji = !String(editorIcon).startsWith('svg:');
+  $('e-icon-emoji').value = emoji ? editorIcon : '';
+  for (const cell of $('icon-grid').querySelectorAll('.icon-cell')) {
+    cell.classList.toggle('on', `svg:${cell.dataset.key}` === editorIcon);
+  }
+}
+
+function renderIconGrid(filter = '') {
+  const grid = $('icon-grid');
+  grid.innerHTML = '';
+  const q = filter.trim().toLowerCase();
+  const hits = ICON_LIST.filter(([key, tags]) =>
+    !q || key.includes(q) || tags.includes(q));
+  if (!hits.length) {
+    grid.innerHTML = '<div class="icon-empty">No icon matches that.</div>';
+    return;
+  }
+  for (const [key] of hits) {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'icon-cell' + (`svg:${key}` === editorIcon ? ' on' : '');
+    cell.dataset.key = key;
+    cell.title = key;
+    cell.innerHTML = iconMarkup(`svg:${key}`);
+    cell.addEventListener('click', () => {
+      editorIcon = `svg:${key}`;
+      paintIconChoice();
+      $('icon-pop').hidden = true;
+    });
+    grid.appendChild(cell);
+  }
+}
+
+$('e-icon-btn').addEventListener('click', e => {
+  e.stopPropagation();
+  const pop = $('icon-pop');
+  const open = pop.hidden;
+  pop.hidden = !open;
+  if (open) {
+    renderIconGrid('');
+    $('icon-search').value = '';
+    $('icon-search').focus();
+  }
+});
+$('icon-search').addEventListener('input', e => renderIconGrid(e.target.value));
+$('e-icon-emoji').addEventListener('input', e => {
+  const v = e.target.value.trim();
+  editorIcon = v || 'svg:chat';
+  $('e-icon-preview').innerHTML = iconMarkup(editorIcon, 'mi');
+  for (const cell of $('icon-grid').querySelectorAll('.icon-cell')) {
+    cell.classList.remove('on');
+  }
+});
+$('icon-pop').addEventListener('click', e => e.stopPropagation());
+document.addEventListener('click', () => { $('icon-pop').hidden = true; });
 
 async function saveEditor() {
   if (!editorDraft) return;
@@ -3142,13 +4200,14 @@ async function saveEditor() {
   const draft = {
     ...editorDraft,
     name,
-    icon: $('e-icon').value.trim() || '💬',
+    icon: editorIcon || 'svg:chat',
     provider,
     model,
     search: $('e-search').checked,
     readTop: $('e-readtop').checked,
     thinking: provider === 'claude' ? false : $('e-thinking').checked,
     maxTokens,
+    contextWarn: Math.max(500, Math.min(200000, parseInt($('e-contextwarn').value, 10) || 6000)),
     systemPrompt: $('e-prompt').value,
     wordLimit: $('e-wordlimit').checked,
   };
@@ -3626,6 +4685,7 @@ async function importChatFiles(files) {
 
   await withBusy('Importing…', async () => {
   let added = 0, dup = 0, skippedEmpty = 0;
+  const exportedFolderOrder = [];
   const labels = new Set();
   const seenIds = new Set(chatIndex.map(c => c.id));
   const seenSource = new Set(chatIndex.map(c => c.sourceId).filter(Boolean));
@@ -3642,6 +4702,18 @@ async function importChatFiles(files) {
 
     labels.add(parsed.label);
     skippedEmpty += parsed.skippedEmpty;
+
+    // Folder order from the export: the matching mode's list, else every
+    // mode's folders in file order. Unknown names are ignored later.
+    if (Array.isArray(json.modes)) {
+      const mine = modeById(modeId);
+      const match = mine ? json.modes.find(m => m && m.name === mine.name) : null;
+      const names = match ? (match.folders || [])
+                          : json.modes.flatMap(m => (m && m.folders) || []);
+      for (const n of names) {
+        if (n && !exportedFolderOrder.includes(n)) exportedFolderOrder.push(n);
+      }
+    }
 
     for (const [id, chat] of Object.entries(parsed.chats)) {
       if (!chat || !Array.isArray(chat.messages)) continue;
@@ -3660,18 +4732,28 @@ async function importChatFiles(files) {
     ((targetMode && targetMode.folders) || []).map(f => [f.name.toLowerCase(), f.id]));
   const addedFolders = [];
 
-  for (const chat of pending) {
-    const folderName = String(chat.folderName || '').trim();
-    delete chat.folderName;
-    if (!folderName) continue;
-    const key = folderName.toLowerCase();
+  // The export lists each mode's folders in order; create those first so the
+  // imported sidebar keeps the original arrangement.
+  const ensureFolder = name => {
+    const clean = String(name || '').trim().slice(0, 60);
+    if (!clean) return null;
+    const key = clean.toLowerCase();
     let fid = folderByName.get(key);
     if (!fid) {
       fid = 'f' + genId();
       folderByName.set(key, fid);
-      addedFolders.push({ id: fid, name: folderName.slice(0, 60), open: true });
+      addedFolders.push({ id: fid, name: clean, open: true });
     }
-    chat.folderId = fid;
+    return fid;
+  };
+
+  exportedFolderOrder.forEach(ensureFolder);        // keep the original order
+
+  for (const chat of pending) {
+    const folderName = String(chat.folderName || '').trim();
+    delete chat.folderName;
+    if (!folderName) continue;
+    chat.folderId = ensureFolder(folderName);
   }
 
   if (addedFolders.length && targetMode) {
@@ -3688,7 +4770,8 @@ async function importChatFiles(files) {
   for (const chat of pending) {
     chat.modeId = modeId;
     try {
-      const res = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}`, 'PUT', chat);
+      const res = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}`, 'PUT', chat,
+                                 { 'X-Import': '1' });
       chatIndex.push(res.chat);
       added++;
     } catch (e) {
@@ -3818,7 +4901,32 @@ $('user-input').addEventListener('input', autoResize);
 $('user-input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
-$('send-btn').addEventListener('click', send);
+$('send-btn').addEventListener('click', () => {
+  if (isStreaming) stopGeneration();
+  else send();
+});
+
+// Attach: a two-item menu, then the native dialog (or the page's file input).
+$('attach-btn').addEventListener('click', e => {
+  e.stopPropagation();
+  $('attach-menu').hidden = !$('attach-menu').hidden;
+});
+$('attach-menu').addEventListener('click', e => {
+  const item = e.target.closest('[data-attach]');
+  if (!item) return;
+  $('attach-menu').hidden = true;
+  if (item.dataset.attach === 'folder') attachFolder();
+  else attachFiles();
+});
+document.addEventListener('click', () => { $('attach-menu').hidden = true; });
+$('attach-input').addEventListener('change', e => readFallback(e.target, false));
+$('attach-dir').addEventListener('change', e => readFallback(e.target, true));
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && isStreaming) {
+    e.preventDefault();
+    stopGeneration();
+  }
+}, true);
 window.addEventListener('resize', autoResize);
 
 $('messages').addEventListener('scroll', paneScrolled, { passive: true });
@@ -3852,6 +4960,7 @@ async function init() {
         <p>Can't reach the lilchat server.</p>
         <p style="font-size:12px">${escHtml(e.message)}</p>
       </div>`;
+    bootDone();
     return;
   }
 
@@ -3870,6 +4979,7 @@ async function init() {
   updateHeader();
   updateComposerHint();
   mark('init-rendered');
+  bootDone();
   // After the first paint, so a slow status check cannot delay the window.
   requestAnimationFrame(() => refreshStatus(false));
   autoResize();

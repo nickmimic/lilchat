@@ -13,6 +13,8 @@ CDN scripts, nothing added to the model's context that you did not configure.
 | `store.py` | Atomic JSON storage in Application Support |
 | `chat.html` | The whole UI: mode sidebar, chat sidebar, composer, mode editor, settings |
 | `searxng_manager.py` | Starts SearXNG on the first search, stops it when idle |
+| `attachments.py` | Turns picked files into attachments (text only, capped) |
+| `make_icon.py` | Draws `lilchat.icns` (no assets, no Pillow) |
 | `tests/`, `run_tests.sh` | The suites; `build_app.sh` refuses to build if any fail |
 | `lilchat.spec`, `build_app.sh` | Build `dist/lilchat.app` with PyInstaller |
 | `start.command` | Development launcher: server + your browser, no native window |
@@ -33,6 +35,11 @@ Build the app (arm64, ad-hoc signed, no Apple account needed):
 ./build_app.sh
 open dist/lilchat.app
 ```
+
+`build_app.sh` runs the test suites first, then builds, then launches the
+bundle once with a stub model (`tests/smoke_built_app.py`): the page must
+render inside the app's own WebView and one full reply must stream through the
+bundle's relay, or the build fails.
 
 First launch creates two modes. If you had a provider, model, or system prompt
 in an older lilchat, they move into **Casual** so nothing changes; otherwise
@@ -56,16 +63,29 @@ Run the tests:
 ./run_tests.sh          # every suite, one line each, non-zero exit on failure
 ```
 
+Tests never touch your data: each suite gets a throwaway directory, `store`
+refuses the real folder while `LILCHAT_TEST=1`, and `run_tests.sh` fingerprints
+`~/Library/Application Support/lilchat` before and after — if anything there
+changed, the run fails even when every check passed.
+
+To *see* the busy sheet on a fast machine, slow the write endpoints on purpose:
+
+```bash
+LILCHAT_SLOW_MS=1500 .venv/bin/python proxy.py    # 1.5 s on save/delete/restore/import
+```
+
 Every navigation and local write is timed and written to the app log as
 `timing open-chat  ui: mode-click@…  chat-loaded@…  rendered@…` plus the
 slowest requests of that step, so a slow click can be diagnosed from
 `~/Library/Logs/lilchat/lilchat.log` without devtools.
 
-`build_app.sh` runs them first and refuses to build when anything fails. The
-suites cover the security invariants (no CORS, foreign Host/Origin → 403,
+`build_app.sh` runs them first and refuses to build when anything fails. The suites cover the security invariants (no CORS, foreign Host/Origin → 403,
 writes need `X-Lilchat`, `settings.json` 0600), the settings/modes/chats API,
-the search pipeline against stub providers, skills and the guide, and the lazy
-SearXNG start/stop. Nothing touches your real data: each suite gets a
+the search pipeline against stub providers, skills and the guide, the lazy
+SearXNG start/stop, the relay against fast and very slow models, the page
+itself in a real WKWebView (a full reply renders, Stop leaves a partial, the
+next send renders its own answer), and request latency under a hanging resolver
+and an unreachable model. Nothing touches your real data: each suite gets a
 throwaway directory.
 
 ## Modes
@@ -74,7 +94,11 @@ The mode sidebar on the left lists modes. Clicking one opens its most recent
 chat in the chat sidebar; clicking the active mode folds that sidebar away.
 
 - **+ Add** creates a mode. Hover a mode for the pencil, or drag a mode up and
-  down to reorder.
+  down to reorder. The icon is picked from 50 built-in line icons (searchable)
+  or an emoji you type; existing emoji keep working.
+- Folders can be reordered by dragging their header onto another one, or with
+  the ↑ ↓ buttons on the header. The order is stored on the mode and travels
+  with an export.
 - A mode owns: provider, model, search on/off, thinking, max tokens, and a
   system prompt. Nothing else is sent to the model.
 - **Model** is a dropdown filled from the provider (`/v1/models`, fetched
@@ -96,7 +120,33 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
   the real reason and the URL — `Not read: bls.gov blocked the request (HTTP
   403) — snippets only` — rather than "no readable text". A site that answers
   401/403/429 is remembered for the session, and one more result from a
-  *different* domain is tried before falling back to snippets.
+  *different* domain is tried before falling back to snippets. Localhost and
+  private-network URLs are never fetched from a chat, and `/fetch` refuses such
+  targets for other devices, so a phone on the LAN cannot use lilchat to probe
+  your network. For a numeric
+  question (CPI, a price, a rate, a score) the page is chosen from results
+  whose snippet already carries a figure, and a page with no %, $ or decimal
+  number is skipped for the next candidate (two pages at most).
+- **Attach** — the **+** button in the composer opens a native picker (files or
+  a folder). Nothing is sent until you press Send; picked files become chips
+  with a token estimate and an ✕. Text only (md, txt, code, csv, json, yaml,
+  html, logs…), no PDF or Office files, nothing hidden, nothing over 200 KB.
+  A folder is reviewed first: files with checkboxes, three levels deep, at most
+  20 files and 30,000 characters.
+- **The text is kept, not just the name.** A file's text is stored with the
+  message that carried it, so every later request in that chat sends it again
+  as `--- File: name ---` followed by the text — exactly as it was first
+  attached. Ask "what does it say in this file?" and then "how many times does
+  it say pear?" and the model still has the file. Click a chip on a sent
+  message to see the text that was sent; its ✕ takes the file out of *future*
+  requests (the chat keeps the text, the chip is marked "removed", and ↩ puts
+  it back).
+- **Size on disk:** the text is part of the chat file, capped at 30,000
+  characters per file per message (about 30 KB), so a chat with one 12 KB
+  markdown file is roughly 12 KB larger than the same chat without it. The cap
+  is enforced in `store.py` as well, so an imported file cannot exceed it. The composer
+  shows `~N tokens in context` and turns red past the mode's **Context warn**
+  (default 6,000).
 - **Skills** — attach `.md`/`.txt` files in the editor. The text is copied into
   the mode, sent with every message under a one-line label, and counted in
   tokens (~characters ÷ 4). Past ~2,000 tokens the editor warns: large prompts
@@ -116,6 +166,19 @@ chat in the chat sidebar; clicking the active mode folds that sidebar away.
 The chat sidebar lists only the active mode's chats. **Edit** beside the mode
 name (or the `Provider · model` text in the header) opens that mode in the
 editor; hovering a chat gives rename, move, delete.
+
+On launch a small native panel shows **lilchat** and a thin spinner
+immediately (AppKit, before WebKit exists), centred in the screen's usable
+area; the page's own themed sheet takes over as soon as it paints and is
+removed at the first render. If either stage takes more than 15 seconds, the
+text changes to point at `~/Library/Logs/lilchat/lilchat.log` instead of
+spinning silently.
+
+While a reply streams the send button becomes **Stop** (**Escape** does the
+same). Stopping aborts the request and the server closes the upstream
+connection, so your model stops computing; the partial reply stays with a
+"Stopped" note and a **Continue** button, and your next message starts a fresh
+turn — the partial text is kept out of that request unless you press Continue.
 
 Saving, deleting, restoring and importing dim the window and block input until
 they finish ("Saving…", "Deleting…"), so a second click cannot start a second
@@ -194,6 +257,56 @@ status line says **Starting search…**.
   `searxng` yourself and leave it up.
 - `LILCHAT_SEARXNG_IDLE=15` shortens the idle window (seconds) for testing.
 - The idle timer is one armed timer, re-armed per search — nothing polls.
+
+## Where lilchat can read
+
+lilchat has no endpoint that reads a file by path. Attachments only come from
+the macOS picker you open: the app hands those exact paths to the reader, and
+nothing else is ever opened. Other devices on the LAN get the browser's own
+file input (their files, their machine) and cannot read anything on the Mac.
+
+macOS will ask once per folder the first time you pick from Desktop, Documents
+or Downloads ("lilchat would like to access files in your Documents folder").
+Approve it if you want to attach from there; lilchat only sees what you picked.
+If an attachment looks wrong, check `~/Library/Logs/lilchat/lilchat.log`.
+
+## Scrollbars
+
+The page declares `color-scheme` (`light dark`, and `dark` under the dark
+theme). That is the one thing WebKit cannot work out on its own, and without it
+the app drew a bright track on the dark UI.
+
+Measured inside the built app (`tests/probe_webkit_scrollbars.py`, while
+`dist/lilchat.app` is open):
+
+```
+color-scheme: dark             → the engine picks its dark scroller
+::-webkit-scrollbar            → IGNORED (17 px reserved with 14 px or 40 px CSS)
+scrollbar-width: auto → 17 px  → honoured (thin → 13 px)
+icon grid: 287 px client / 287 px scroll, 8 columns, no sideways scroll
+```
+
+So in the app the bar is the system's own, 17 px wide, dark and rounded; its
+colour and shape cannot be styled from CSS. In a browser (and for a LAN
+client) the explicit style applies: a transparent track, a thin rounded thumb
+that brightens on hover. Every scroll container is inset 12 px from the window
+edge so the bar never sits on the resize handle.
+
+## The app icon
+
+The icon is generated, not stored as a binary blob:
+
+```bash
+.venv/bin/python make_icon.py     # writes lilchat.icns (build_app.sh runs it when needed)
+```
+
+If the Dock still shows the old icon after a rebuild, macOS is caching it:
+
+```bash
+touch dist/lilchat.app
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f dist/lilchat.app
+killall Dock && killall Finder
+```
 
 ## Quitting
 
