@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Lazy SearXNG: nothing at launch, start on first search, stop when idle.
 
 Runs the real manager and the real proxy against a fake `searxng` executable,
@@ -29,6 +30,8 @@ os.chmod(wrapper, 0o755)
 searxng_manager.SEARXNG_DIRS = (win_dir,)
 os.environ["PATH"] = win_dir + os.pathsep + os.environ.get("PATH", "")
 os.environ["FAKE_SEARX_PORT"] = str(SEARX_PORT)
+# A built tree in dist/ would win over PATH: pin the fake explicitly.
+os.environ["LILCHAT_SEARXNG_BIN"] = wrapper
 
 import store  # noqa: E402
 import proxy  # noqa: E402

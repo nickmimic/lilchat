@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 3 server tests: skills storage, Getting Started seeding and restore."""
 import http.client
 import json

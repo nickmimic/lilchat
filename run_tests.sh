@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Runs every suite in tests/ against a throwaway data dir and prints a summary.
 # build_app.sh calls this and refuses to build when anything fails.
 #

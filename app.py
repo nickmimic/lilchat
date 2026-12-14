@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """lilchat.app — the native macOS shell.
 
 A thin wrapper, not a second app:
@@ -47,6 +48,7 @@ SEARXNG_DIRS = (
 
 _server = None
 _stopped = False
+_wake_r = None
 
 
 def setup_logging() -> None:
@@ -266,6 +268,53 @@ def ensure_searxng_config(settings: dict) -> None:
         print(f"lilchat: could not write the SearXNG config: {e}", file=sys.stderr, flush=True)
 
 
+def install_signal_handlers() -> None:
+    """Stop cleanly on SIGTERM/SIGINT, even inside Cocoa's run loop.
+
+    A Python-level signal handler only runs between bytecode instructions, and
+    an app parked in NSApplication's event loop can go a long time without
+    executing any — which is why `kill` sometimes left the bundled engine
+    running. Python's C-level handler, however, always writes the signal number
+    to the fd registered with set_wakeup_fd; a thread blocking on the other end
+    of that pipe does the work. No polling, no polling interval.
+    """
+    global _wake_r
+    import socket
+    try:
+        r, w = socket.socketpair()
+        r.setblocking(True)
+        w.setblocking(False)
+        signal.set_wakeup_fd(w.fileno(), warn_on_full_buffer=False)
+        _wake_r = (r, w)          # keep both alive for the process lifetime
+
+        def watch():
+            while True:
+                try:
+                    data = r.recv(8)
+                except OSError:
+                    continue
+                if not data:
+                    continue
+                sig = data[0]
+                print(f"lilchat: signal {sig} — stopping", flush=True)
+                try:
+                    cleanup()
+                finally:
+                    os._exit(0)
+
+        threading.Thread(target=watch, name="lilchat-signal", daemon=True).start()
+
+        def _nothing(signum, frame):   # replaced by the wakeup fd
+            return None
+
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, _nothing)
+        print("lilchat: signal handling ready", flush=True)
+    except Exception as e:                      # noqa: BLE001
+        print(f"lilchat: could not install signal handlers ({e})",
+              file=sys.stderr, flush=True)
+
+
 def cleanup() -> None:
     """Stop the server and anything we started. Safe to call twice."""
     global _stopped
@@ -433,11 +482,7 @@ def main() -> int:
     window.events.closing += on_closing
 
     atexit.register(cleanup)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(sig, lambda *_: sys.exit(0))
-        except (ValueError, OSError):
-            pass
+    install_signal_handlers()
 
     try:
         webview.start(gui="cocoa")

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """The native pickers: what the app does with a dialog result.
 
 Only paths the dialog returns are ever opened, so these tests drive the Api

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """What WKWebView actually does with the page's scrollbars.
 
 Answers, with numbers from the shipping engine rather than an assumption:

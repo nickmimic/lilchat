@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Draw lilchat's app icon and turn it into lilchat.icns.
 
 No assets, no Pillow: the shapes are evaluated as signed distances and rendered

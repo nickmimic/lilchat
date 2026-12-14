@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stop generation: pressing Stop must stop the model, not just the page.
 
 A stub model streams one token every 100 ms and records the moment its

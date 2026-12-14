@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SearXNG on demand.
 
 Nothing starts at launch: a chat-only session never pays for a search engine.
@@ -27,6 +28,50 @@ import store
 # testing (e.g. LILCHAT_SEARXNG_IDLE=15).
 IDLE_SECONDS = int(os.environ.get("LILCHAT_SEARXNG_IDLE", "600"))
 START_WAIT = 12.0           # how long a first search may wait for the port
+
+def app_resource_dir() -> str:
+    """Where the bundled engine lives inside lilchat.app."""
+    if not getattr(sys, "frozen", False):
+        return ""
+    # .../lilchat.app/Contents/MacOS/lilchat -> .../lilchat.app/Contents
+    return os.path.join(os.path.dirname(os.path.dirname(sys.executable)), "Resources")
+
+
+def bundled_binary() -> str | None:
+    """The frozen SearXNG shipped in the app, if this build has one."""
+    candidates = []
+    override = os.environ.get("LILCHAT_SEARXNG_BIN", "")
+    if override:
+        candidates.append(override)
+    res = app_resource_dir()
+    if res:
+        candidates.append(os.path.join(res, "searxng", "searxng"))
+    # A development tree: dist/searxng next to the sources.
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "dist", "searxng", "searxng"))
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def bundled_info() -> dict | None:
+    """Version and commit of the bundled engine, for Settings -> About."""
+    binary = bundled_binary()
+    if not binary:
+        return None
+    for base in (os.path.dirname(binary), os.path.join(app_resource_dir(), "searxng")):
+        path = os.path.join(base, "searxng_build.json")
+        if os.path.isfile(path):
+            try:
+                import json
+                with open(path, encoding="utf-8") as fh:
+                    info = json.load(fh)
+                return {k: info.get(k) for k in ("version", "commit", "source")}
+            except Exception:
+                pass
+    return {"version": "", "commit": "", "source": "https://github.com/searxng/searxng"}
+
 
 SEARXNG_DIRS = (
     "/opt/homebrew/bin",
@@ -60,6 +105,13 @@ def search_path() -> str:
 
 
 def find_searxng() -> str | None:
+    # The engine that ships with the app wins; a dev override can still point
+    # at LILCHAT_SEARXNG_BIN, and a system searxng is used when there is no
+    # bundled one (a development checkout of lilchat).
+    bundled = bundled_binary()
+    if bundled:
+        return bundled
+
     for d in SEARXNG_DIRS:
         candidate = os.path.join(d, "searxng")
         if os.access(candidate, os.X_OK):
@@ -82,13 +134,20 @@ def find_searxng() -> str | None:
 
 
 def searxng_pins_settings(exe: str) -> bool:
-    """A wrapper script that exports SEARXNG_SETTINGS_PATH wins over ours."""
+    """A wrapper script that exports SEARXNG_SETTINGS_PATH wins over ours.
+
+    Only a script is checked: a Mach-O binary contains that variable name as a
+    string too, and reading it as text would make every binary look like a
+    wrapper that pins its own settings.
+    """
     try:
-        with open(exe, "r", encoding="utf-8", errors="ignore") as f:
+        with open(exe, "rb") as f:
             head = f.read(2048)
     except OSError:
         return False
-    return "SEARXNG_SETTINGS_PATH" in head
+    if b"\0" in head or not head.startswith((b"#!", b"# ")):
+        return False
+    return b"SEARXNG_SETTINGS_PATH" in head
 
 
 def ensure_searxng_settings(url: str) -> str:
@@ -144,8 +203,9 @@ def ensure_searxng_settings(url: str) -> str:
         f"  port: {port}",
         f'  secret_key: "{secret}"',
         "  limiter: false",
-        "general:",
-        '  contact_url: "mailto:lilchat@localhost"',
+        'general:',
+        '  contact_url: "https://github.com/nickmimic/lilchat"',
+        '  donation_url: false',
         "search:",
         "  formats:",
         "    - html",
@@ -163,6 +223,19 @@ def _spawn(exe: str, url: str, conf: str | None):
     global _log
     env = dict(os.environ)
     env["PATH"] = search_path()
+    # Its temp files (page caches, favicon downloads) belong with the rest of
+    # the app's data, not in a world-readable /tmp.
+    cache = store.data_dir() / "searxng" / "tmp"
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        env["TMPDIR"] = str(cache)
+    except OSError:
+        pass
+    # A frozen engine has its data next to it; anything else is a system
+    # install whose cwd should not matter.
+    exe_dir = os.path.dirname(os.path.abspath(exe))
+    workdir = exe_dir if os.path.isfile(os.path.join(exe_dir, "searxng_build.json")) \
+        else os.path.expanduser("~")
     if conf:
         env["SEARXNG_SETTINGS_PATH"] = conf
     else:
@@ -175,7 +248,7 @@ def _spawn(exe: str, url: str, conf: str | None):
             stdin=subprocess.DEVNULL,
             stdout=_log,
             stderr=subprocess.STDOUT,
-            cwd=os.path.expanduser("~"),
+            cwd=workdir,
             env=env,
             start_new_session=True,   # own process group, so we can stop it cleanly
         )

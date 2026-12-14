@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 2 — the server API: settings, modes, chats, folders, export, guide.
 
 These are the endpoints the page talks to on every click, so they get tested

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Attachments: only text, only what was picked, with hard caps.
 
 These are the rules the UI promises in its notes: what counts as a text file,

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!--
+  The only entitlements lilchat asks for with the hardened runtime.
+
+  It is a normal windowed app that listens on a local port and runs a bundled
+  helper. Nothing here disables a protection: no disable-library-validation,
+  no allow-unsigned-executable-memory, no get-task-allow. The two keys below
+  are the minimum for talking on the network and for starting the child
+  process that ships inside the bundle.
+-->
+<plist version="1.0">
+<dict>
+    <!-- The chat server listens on a LAN port when Local Network access is on. -->
+    <key>com.apple.security.network.server</key>
+    <true/>
+    <!-- Reaching the model host and SearXNG's engines outbound. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+</dict>
+</plist>

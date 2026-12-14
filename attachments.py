@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Reading text files the user picked — nothing else.
 
 lilchat has no file-read API. The only way text gets in is the native picker in

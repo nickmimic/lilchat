@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Phase 1 — the security invariants, as a script.
 
 lilchat listens on every interface when LAN access is on, so these are the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Page tests inside a real WKWebView — the engine the app ships with.
 
 Clicks and rendering can't be tested from the server side, and the regression

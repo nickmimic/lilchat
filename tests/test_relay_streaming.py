@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """The relay must survive slow models.
 
 The regression that blanked every reply came from a 0.5 s timeout on the

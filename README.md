@@ -4,6 +4,56 @@ A small chat window for a local model. The UI is one HTML file; the server is
 Python's standard library plus pywebview for the window. No npm, no bundler, no
 CDN scripts, nothing added to the model's context that you did not configure.
 
+- **Download:** [lilchat-0.1.0-arm64.dmg](https://github.com/nickmimic/lilchat/releases/download/v0.1.0/lilchat-0.1.0-arm64.dmg)
+- **Requires:** Apple Silicon (arm64) and macOS 11 or later. There is no Intel build.
+- **Licence:** AGPL-3.0-or-later. Search is bundled (SearXNG, also AGPL-3.0-or-later).
+
+## Install
+
+1. Open the `.dmg` and drag **lilchat** onto the Applications shortcut.
+2. The build is not notarized by Apple, so the first launch is blocked. Open
+   **System Settings → Privacy & Security**, scroll to the bottom and click
+   **Open Anyway** for lilchat. Confirm with your password or Touch ID.
+   The terminal equivalent, if you prefer it:
+
+   ```bash
+   xattr -d com.apple.quarantine /Applications/lilchat.app
+   open /Applications/lilchat.app
+   ```
+
+   macOS will not offer "Open Anyway" until you have tried to open the app once
+   and dismissed its warning — do that first.
+
+3. On first launch macOS may ask whether lilchat may find devices on your local
+   network. Say **Allow**: that is the app answering other devices on your Wi-Fi.
+   If you only use it on this Mac, deny it; search and the model still work, and
+   the switch stays off in Settings → Network.
+
+4. Point lilchat at your model: **Settings → Model server URL**.
+
+   - A model on the same Mac (mlx-lm, llama.cpp, LM Studio, Ollama in
+     OpenAI-compatible mode): `http://127.0.0.1:8086` — the port your server
+     prints. Ollama's OpenAI endpoint is `http://127.0.0.1:11434`.
+   - A model on another machine: `http://<that-machine's-ip>:8086`, for example
+     `http://192.168.1.20:8086`. Start the server there with `--host 0.0.0.0`
+     (or its equivalent) or it will only answer localhost.
+
+   Press **Refresh** in Settings to list the models the server offers, then pick
+   one for each mode.
+
+5. Search works out of the box: lilchat ships SearXNG, starts it on your first
+   search and stops it after ten minutes without one. Nothing to install.
+
+Data and logs:
+
+- `~/Library/Application Support/lilchat/` — settings, modes, chats, the search
+  engine's settings and its secret key.
+- `~/Library/Logs/lilchat/lilchat.log` — what the app did; `searxng.log` next to
+  it for the search engine.
+
+To uninstall, quit lilchat and move `lilchat.app` to the Bin, then delete those
+two folders. Nothing else is installed and no background service is left behind.
+
 ## What's in the folder
 
 | File | What it does |
@@ -17,6 +67,11 @@ CDN scripts, nothing added to the model's context that you did not configure.
 | `make_icon.py` | Draws `lilchat.icns` (no assets, no Pillow) |
 | `tests/`, `run_tests.sh` | The suites; `build_app.sh` refuses to build if any fail |
 | `lilchat.spec`, `build_app.sh` | Build `dist/lilchat.app` with PyInstaller |
+| `searxng.spec`, `searx_entry.py`, `build_searxng.sh` | Freeze the bundled SearXNG into `dist/searxng/` |
+| `lilchat.entitlements` | The two entitlements a hardened-runtime build needs |
+| `release.sh` | Tests, build, `.dmg`, checksum, optional `gh release create` |
+| `LICENSE`, `THIRD_PARTY_NOTICES.txt` | AGPL-3.0-or-later, and every bundled package's licence |
+| `RELEASE_NOTES.md` | The draft text for a GitHub release |
 | `start.command` | Development launcher: server + your browser, no native window |
 | `SKILL.md` | Example skill file (skills arrive in the next phase) |
 
@@ -32,14 +87,52 @@ uv pip install --python .venv/bin/python pywebview pyinstaller
 Build the app (arm64, ad-hoc signed, no Apple account needed):
 
 ```bash
-./build_app.sh
+./build_searxng.sh     # once: freezes the search engine (~113 MB, a few minutes)
+./build_app.sh         # tests, app, bundled engine, signature, smoke test
 open dist/lilchat.app
 ```
 
-`build_app.sh` runs the test suites first, then builds, then launches the
-bundle once with a stub model (`tests/smoke_built_app.py`): the page must
-render inside the app's own WebView and one full reply must stream through the
-bundle's relay, or the build fails.
+`build_app.sh` runs the test suites first, then builds, copies the frozen
+SearXNG into `Contents/Resources/searxng`, signs inside-out, re-runs the
+release checks against the finished bundle, and launches it once with a stub
+model (`tests/smoke_built_app.py`): the page must render inside the app's own
+WebView and one full reply must stream through the bundle's relay, or the
+build fails. The frozen engine is reused when `dist/searxng` already exists.
+
+### The bundled search engine
+
+SearXNG is frozen from an unmodified checkout at a pinned commit, recorded in
+`dist/searxng/searxng_build.json` and in `THIRD_PARTY_NOTICES.txt`:
+
+```bash
+SEARXNG_SRC=~/searxng/src SEARXNG_VENV=~/searxng/venv ./build_searxng.sh
+```
+
+It keeps the engine list, the per-install `secret_key`, JSON output and
+`127.0.0.1` from `searxng_manager.py`; the config it reads lives in
+`~/Library/Application Support/lilchat/searxng/`, and its temp files go to
+`searxng/tmp` there rather than to `/tmp`. A running system `searxng` is still
+used as-is when there is no bundled one (and when it is already listening),
+and `LILCHAT_SEARXNG_BIN` overrides the binary outright.
+
+### Signing
+
+By default the app is signed ad-hoc, inside-out (every nested Mach-O first,
+then the bundle). For a distributable build, put nothing in the repo and use
+the environment:
+
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="lilchat-notary" \
+./build_app.sh
+```
+
+That signs with the hardened runtime and `lilchat.entitlements` (local network,
+outgoing connections only — no disabled protections), submits with
+`xcrun notarytool` using a keychain profile you create once
+(`xcrun notarytool store-credentials lilchat-notary --apple-id … --team-id …`),
+staples the ticket and validates it. Without those two variables nothing is
+submitted anywhere.
 
 First launch creates two modes. If you had a provider, model, or system prompt
 in an older lilchat, they move into **Casual** so nothing changes; otherwise
@@ -312,6 +405,38 @@ killall Dock && killall Finder
 
 Cmd+Q or closing the window stops the server and any SearXNG process lilchat
 started. Your model server keeps running in its own window.
+
+## Releasing
+
+```bash
+./release.sh              # tests, build, dist/lilchat-0.1.0-arm64.dmg, .sha256
+./release.sh --dmg-only   # wrap the app already in dist/
+```
+
+The disk image holds `lilchat.app` and a symlink to `/Applications`; the
+checksum is written next to it. `release.sh` prints the version, both sizes and
+the checksum, and — if `gh` is installed — offers to run `gh release create`.
+It asks first and never publishes on its own. The release text is drafted in
+`RELEASE_NOTES.md`.
+
+## Licence
+
+lilchat is free software under the **GNU Affero General Public License,
+version 3 or later** (AGPL-3.0-or-later) — the same licence as the SearXNG it
+bundles. Copyright (C) 2026 nickmimic. The full text is `LICENSE`.
+
+AGPL and not GPL because lilchat can serve its UI to other devices on your
+network; the AGPL's network clause is the honest fit for that.
+
+- Every source file starts with `SPDX-License-Identifier: AGPL-3.0-or-later`.
+- `THIRD_PARTY_NOTICES.txt` lists every bundled package with its licence, the
+  SearXNG commit and a statement that its source is unmodified, and the full
+  AGPL text. It ships inside the app (Settings → About) and a test compares it
+  with the contents of the built bundles.
+- Source code: https://github.com/nickmimic/lilchat
+
+No trademark rights are claimed in any name used in the notices, and nothing
+beyond the licences above restricts what you may do with the software.
 
 ## Limits
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Section 1 server tests: search pipeline, provider fallbacks, folders.
 
 Runs the real proxy in-process against a stub that plays SearXNG, Brave,

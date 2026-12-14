@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -651,6 +652,9 @@ body {
   word-break: break-word;
   align-self: flex-end;
 }
+
+.about-lines { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+#about-block a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 
 .context-line {
   display: flex;
@@ -1417,6 +1421,16 @@ body {
   gap: 10px;
 }
 .dialog-body p { margin: 0; }
+.dialog-body:has(.doc-text) { max-height: min(58vh, 520px); overflow-y: auto; }
+.doc-text {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2);
+}
 .dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
 </style>
 </head>
@@ -1722,6 +1736,24 @@ body {
     </div>
 
     <button class="save-btn" id="save-settings">Save settings</button>
+
+    <div class="field-group" id="about-block">
+      <div class="modal-section-title">About</div>
+      <div class="about-lines">
+        <div><strong id="about-version">lilchat</strong> <span class="field-hint" id="about-build"></span></div>
+        <div class="field-hint" id="about-search"></div>
+      </div>
+      <div class="btn-row">
+        <button class="small-btn" id="about-license">License</button>
+        <button class="small-btn" id="about-notices">Third-party notices</button>
+      </div>
+      <span class="field-hint">
+        lilchat is free software under the GNU AGPL-3.0-or-later. Source code is
+        available at <a href="https://github.com/nickmimic/lilchat" target="_blank"
+        rel="noopener">github.com/nickmimic/lilchat</a>. The bundled search engine,
+        SearXNG, is under its own AGPL-3.0 license; see the notices.
+      </span>
+    </div>
   </div>
 </div>
 
@@ -4303,7 +4335,46 @@ async function deleteModeFromEditor() {
 }
 
 // ── Settings ──────────────────────────────────────────────────────────────
+async function fillAbout() {
+  const v = $('about-version');
+  const b = $('about-build');
+  const s = $('about-search');
+  if (!v) return;
+  try {
+    const info = await apiGet('/api/about');
+    v.textContent = `lilchat ${info.version}`;
+    b.textContent = info.build ? `build ${info.build} · ${info.arch} · macOS ${info.minMac}` : '';
+    s.textContent = info.search
+      ? `Bundled search: SearXNG ${info.search.version || ''}${info.search.commit ? ' (' + info.search.commit.slice(0, 8) + ')' : ''}`
+      : 'Search engine: not bundled in this build';
+  } catch (e) {
+    v.textContent = 'lilchat';
+    b.textContent = '';
+    s.textContent = '';
+  }
+}
+
+// A licence is long; show it in the dialog's scrolling body rather than a tab.
+async function showDocument(which) {
+  let text = '';
+  try {
+    const r = await fetch(`/${which}`, { headers: { 'Accept': 'text/plain' } });
+    text = await r.text();
+    if (!r.ok) throw new Error(text.slice(0, 120));
+  } catch (e) {
+    return appendStatus(`Could not read ${which}: ${String(e.message || e)}`, true);
+  }
+  await askDialog({
+    title: which === 'license' ? 'lilchat — AGPL-3.0-or-later' : 'Third-party notices',
+    bodyHTML: '<pre class="doc-text"></pre>',
+    actions: [{ label: 'Close', value: null }],
+  });
+  const pre = $('dialog-body').querySelector('.doc-text');
+  if (pre) pre.textContent = text;
+}
+
 function openSettings() {
+  fillAbout();
   $('s-llm').value = settings.llmBaseUrl || '';
   $('s-searxng').value = settings.searxngUrl || '';
   $('s-searxng-auto').checked = !!settings.autoStartSearxng;
@@ -4500,6 +4571,8 @@ $('test-search').addEventListener('click', async () => {
 
 $('rail-settings').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', closeSettings);
+$('about-license').addEventListener('click', () => showDocument('license'));
+$('about-notices').addEventListener('click', () => showDocument('third-party-notices'));
 $('settings-overlay').addEventListener('click', e => {
   if (e.target === $('settings-overlay')) closeSettings();
 });

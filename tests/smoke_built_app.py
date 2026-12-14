@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Smoke test for the BUILT app (dist/lilchat.app), not the dev server.
 
 Runs after PyInstaller and signing, from build_app.sh. It launches the real

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Requests must not wait on DNS, a sleeping model, or a stuck search.
 
 Your log showed /api/settings, /api/chats/<id> and /search taking five seconds

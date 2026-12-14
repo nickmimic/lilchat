@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Static checks on the two files that carry behaviour tests can't reach.
 
 The page has no build step and no framework, so a missing id or a renamed

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared bits for the lilchat test suites.
 
 Every suite runs the real server in-process against a throwaway data dir, so

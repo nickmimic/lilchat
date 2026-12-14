@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Stand-in for SearXNG: answers /search with two fixed results.
 
 Used by tests/test_lazy_searxng.py through a `searxng` wrapper script, so the

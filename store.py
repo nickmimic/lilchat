@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Plain-JSON storage for lilchat.
 
 Everything lives under ~/Library/Application Support/lilchat/:

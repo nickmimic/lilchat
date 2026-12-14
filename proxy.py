@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """lilchat server: serves the UI and relays everything the UI needs.
 
 The page only ever talks to its own origin (this server). Upstream URLs and
@@ -617,6 +618,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.get_chat(path[len("/api/chats/"):])
         if path == "/api/export":
             return self.export_chats()
+        if path == "/api/about":
+            return self._json(200, app_info())
+        if path in ("/license", "/third-party-notices"):
+            name = "LICENSE" if path == "/license" else "THIRD_PARTY_NOTICES.txt"
+            text = read_document(name)
+            if text is None:
+                return self._err(404, f"{name} is not in this build")
+            body = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         self._err(404, "not found")
 
@@ -1317,6 +1333,61 @@ def models_for(provider: str) -> dict:
 
 
 # ── settings helpers ─────────────────────────────────────────────────────
+APP_SOURCE_URL = "https://github.com/nickmimic/lilchat"
+DEFAULT_VERSION = "0.1.0"
+MIN_MACOS = "11.0"
+
+
+def _info_plist_path():
+    """The bundle's Info.plist when frozen, else None."""
+    if not getattr(sys, "frozen", False):
+        return None
+    # .../lilchat.app/Contents/MacOS/lilchat -> .../lilchat.app/Contents/Info.plist
+    cand = os.path.join(os.path.dirname(os.path.dirname(sys.executable)), "Info.plist")
+    return cand if os.path.exists(cand) else None
+
+
+def app_info() -> dict:
+    """Version and identity, read from the bundle when there is one."""
+    info = {
+        "version": os.environ.get("LILCHAT_VERSION", DEFAULT_VERSION),
+        "build": "",
+        "bundleId": "",
+        "arch": "arm64",
+        "minMac": MIN_MACOS,
+        "source": APP_SOURCE_URL,
+        "license": "AGPL-3.0-or-later",
+    }
+    plist = _info_plist_path()
+    if plist:
+        try:
+            import plistlib
+            with open(plist, "rb") as fh:
+                data = plistlib.load(fh)
+            info["version"] = data.get("CFBundleShortVersionString") or info["version"]
+            info["build"] = str(data.get("CFBundleVersion") or "")
+            info["bundleId"] = data.get("CFBundleIdentifier") or ""
+            info["minMac"] = data.get("LSMinimumSystemVersion") or info["minMac"]
+        except Exception:
+            pass
+    info["search"] = searxng_manager.bundled_info()
+    return info
+
+
+def read_document(name: str):
+    """LICENSE / THIRD_PARTY_NOTICES.txt, from the bundle or the repo."""
+    for cand in (os.path.join(resource_path(""), name),
+                 os.path.join(resource_path(""), "Resources", name),
+                 os.path.join(os.path.dirname(os.path.abspath(__file__)), name)):
+        if os.path.isfile(cand):
+            try:
+                with open(cand, encoding="utf-8", errors="replace") as fh:
+                    return fh.read()
+            except OSError:
+                return None
+    return None
+
+
 def settings_llm_url() -> str:
     return store.load_settings().get("llmBaseUrl", "")
 
