@@ -71,7 +71,7 @@ check("LILCHAT_SLOW_MS exists", "LILCHAT_SLOW_MS" in proxy_src)
 
 # ── attachments remembered across turns ──────────────────────────────────
 check("a sent message keeps its file text", "files: savedFiles" in html
-      and "text: String(f.text || '').slice(0, MAX_FILE_TEXT)" in html)
+      and "String(f.text || '').slice(0, MAX_FILE_TEXT)" in html)
 check("history turns re-send their attachments",
       "content: String(m.content || '') + filesBlock(m)" in html)
 check("removed files are skipped in the request",
@@ -85,6 +85,55 @@ check("the store caps attachment text per message",
       "MAX_ATTACH_CHARS = 30_000" in store_src and "clean_message" in store_src)
 check("it applies to saves, deletes, restores and imports",
       proxy_src.count("slow_ms()") >= 3, str(proxy_src.count("slow_ms()")))
+
+# ── first-run / scrolling / search follow-ups (static guards) ────────────
+check("the busy wheel trap is a named handler that gets removed",
+      "busyWheelTrap = e =>" in html
+      and "removeEventListener('wheel', busyWheelTrap, true)" in html
+      and "addEventListener('wheel', e => e.preventDefault()" not in html)
+check("the wheel is blocked in exactly one place (busyOn)", html.count("'wheel', busyWheelTrap") == 2)
+check("scroll diagnostics notify through the client log",
+      "about-scroll-diag" in html and "startScrollDiagnostics" in html
+      and "label: 'scroll'" in html)
+check("the Latest pill lives in its own row", 'id="latest-row"' in html
+      and "#latest-row" in html)
+check("no sticky 'unrelated' status is written to the composer",
+      "setSearchStatus('Results look unrelated" not in html, "sticky warning still present")
+check("the composer status is cleared on a mode switch",
+      "setSearchStatus('');          // a search note belongs to the chat it was made in" in html)
+check("the search note carries the time window", "(past month)" in html)
+check("a fresh search is flagged to the server", "&fresh=1" in html and "NEWS_RE.test(String(original" in html)
+check("the search context opens with today's date", "todayLine()}${fresh}" in html)
+check("plain date/time questions skip the search", "isDateQuestion(text)" in html
+      and "dateAnswerCtx(text)" in html)
+check("'Tell the model today's date' is a per-mode option",
+      'id="e-telldate"' in html and "mode.tellDate && !mode.search" in html
+      and '\"tellDate\"' in store_src)
+check("turning search off is not needed for the date line in search modes",
+      html.count("todayLine()") >= 4)
+check("the Getting Started mode never asks for a model",
+      "NO_MODEL_NEEDED = 'start'" in html and "m.id !== NO_MODEL_NEEDED" in html)
+check("the banner has its own model dropdown",
+      'id="banner-model"' in html and "banner-model').addEventListener('change'" in html)
+check("a single detected model is saved, not just displayed",
+      "models.length === 1" in html and "persistModels(empty.map(m => m.id), models[0])" in html)
+check("the editor select shows a placeholder for an empty model",
+      "ph.textContent = 'Select a model…'" in html)
+check("the editor no longer auto-opens on a missing model at init",
+      "if (mode && !mode.model && mode.id !== 'start') openEditor(mode.id);" not in html)
+check("the unrelated check compares content words with alias folding",
+      "UNRELATED_STOP" in html and "ALIAS_FOLDS" in html and "federal reserve" in html)
+check("the comparison is logged", "clientLog('search-check'" in html)
+check("Number lines is a toggle on the pending chip",
+      "chip-lines" in html and "applyLineNumbers" in html
+      and "lineNumbers: true" in html)
+check("folders remember a chat order",
+      "orderFolderItems" in html and "saveFolderOrder" in html
+      and '"order": order' in store_src)
+check("chats inside a folder can be dragged and moved by menu",
+      "reorderChatInFolder" in html and "moveChatInFolder" in html and "chatMenu" in html
+      and "Move up" in html and "Move down" in html)
+check("export carries the folder order as objects", '"order": [cid for cid' in proxy_src)
 
 # ── no stray test hooks in the shipped page ──────────────────────────────
 check("page has no leftover debug endpoints",

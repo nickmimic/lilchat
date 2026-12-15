@@ -48,8 +48,24 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
+STUB_MODELS = ["stub-one"]        # what the fake model server offers
+
+
 class Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path.startswith("/v1/models"):
+            body = json.dumps({"object": "list",
+                               "data": [{"id": m, "object": "model"} for m in STUB_MODELS]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -244,6 +260,112 @@ def main() -> int:
     except subprocess.TimeoutExpired:
         proc.kill()
     check("a. quitting leaves no engine behind", not searxng_procs(), str(searxng_procs())[:200])
+
+    # ── d. first run in the built app: what the page itself reported ──────
+    # The page has no devtools inside the bundle; it writes its first paint and
+    # its model check to the app log, and those lines are the evidence.
+    def run_first(data_name, models, seconds=35, ui=None):
+        d = os.path.join(root, data_name)
+        lg = os.path.join(root, data_name + "-logs")
+        os.makedirs(d, exist_ok=True)
+        os.makedirs(lg, exist_ok=True)
+        # Point the fresh install at the stub before launch: the page asks for
+        # models as soon as it has painted. `ui` stands in for the one click a
+        # test cannot make (leaving the guide for a mode without a model).
+        seed = {"llmBaseUrl": f"http://127.0.0.1:{STUB_PORT}"}
+        if ui:
+            seed["ui"] = ui
+        with open(os.path.join(d, "settings.json"), "w") as fh:
+            json.dump(seed, fh)
+        e = dict(env)
+        e["LILCHAT_DATA_DIR"] = d
+        e["LILCHAT_LOG_DIR"] = lg
+        STUB_MODELS[:] = list(models)
+        # The previous instance must be fully gone, or its listener answers
+        # port_open while the new one fails to bind and exits.
+        wait_for(lambda: not port_open(PORT, 0.3), 20)
+        p = subprocess.Popen([BIN], env=e, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        logp = os.path.join(lg, "lilchat.log")
+        text = [""]
+
+        def read_log():
+            try:
+                with open(logp, encoding="utf-8", errors="ignore") as fh:
+                    text[0] = fh.read()
+            except OSError:
+                return False
+            return "client first-paint:" in text[0] and "client model-check:" in text[0]
+
+        try:
+            if not wait_for(lambda: port_open(PORT), 60):
+                return None, None
+            wait_for(read_log, seconds)
+            st, body = api("/api/modes")
+            return text[0], json.loads(body)
+        finally:
+            p.send_signal(signal.SIGTERM)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            wait_for(lambda: not port_open(PORT, 0.3), 20)
+            time.sleep(0.4)
+
+    def log_payload(text, label):
+        prefix = f"client {label}: "
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith(prefix):
+                try:
+                    return json.loads(line[len(prefix):])
+                except ValueError:
+                    return line[len(prefix):]
+        return None
+
+    text1, modes1 = run_first("data-first", ["stub-one"])
+    if text1 is None:
+        check("d. the built app starts on a fresh install", False, "no answer on 8889")
+    else:
+        fp = log_payload(text1, "first-paint")
+        print("      built app first paint:", json.dumps(fp)[:220])
+        check("d. the built app starts on a fresh install", isinstance(fp, dict), str(fp)[:120])
+        check("d. first paint opens the guide chat",
+              isinstance(fp, dict) and fp.get("chat") == "start-chat", str(fp)[:160])
+        check("d. the guide text is rendered on first paint",
+              isinstance(fp, dict) and (fp.get("rows") or 0) >= 5
+              and "Welcome to lilchat" in (fp.get("firstText") or ""), str(fp)[:200])
+        check("d. no 'Set a model' banner on the guide", isinstance(fp, dict) and fp.get("banner") is False,
+              str(fp)[:160])
+        mc1 = [l for l in text1.splitlines() if l.startswith("client model-check:")]
+        print("      model check:", (mc1 or [""])[0][:160])
+        saved1 = {m["id"]: m.get("model", "") for m in (modes1 or {}).get("modes", [])}
+        check("d. one model on the server is saved to the empty modes",
+              saved1.get("casual") == "stub-one" and saved1.get("search") == "stub-one",
+              str(saved1))
+        check("d. Getting Started is left without a model", saved1.get("start") == "", str(saved1.get("start")))
+        check("d. the page logged that it saved the single model",
+              any("1 model detected" in l and "stub-one" in l for l in mc1), str(mc1)[:200])
+
+    # Two models, opened straight into Casual (what one click on the mode does).
+    text2, modes2 = run_first("data-two", ["qwen3-8b", "qwen3-32b"],
+                              ui={"lastMode": "casual", "guideShown": True,
+                                  "gettingStartedSeeded": True})
+    if text2 is None:
+        check("d. the built app starts with two models on offer", False, "no answer")
+    else:
+        fp2 = log_payload(text2, "first-paint")
+        mc2 = [l for l in text2.splitlines() if l.startswith("client model-check:")]
+        print("      model check (two):", (mc2 or [""])[0][:160])
+        saved2 = {m["id"]: m.get("model", "") for m in (modes2 or {}).get("modes", [])}
+        check("d. with two models nothing is saved without a choice",
+              saved2.get("casual") == "" and saved2.get("search") == "", str(saved2))
+        check("d. the banner asks for a model on first paint in Casual",
+              isinstance(fp2, dict) and fp2.get("mode") == "casual" and fp2.get("banner") is True,
+              str(fp2)[:200])
+        check("d. the page logged that it offered the banner dropdown",
+              any("2 models detected" in l and "banner dropdown for casual" in l for l in mc2),
+              str(mc2)[:200])
 
     if installed:
         env2 = dict(env)

@@ -34,6 +34,7 @@ APP_PORT = 8898
 STUB_PORT = 9998
 FAILS = []
 SEEN = []
+FRESH_ZERO = [False]        # when True the stub returns nothing for a time-limited ask
 
 
 def check(name, cond, detail=""):
@@ -67,6 +68,8 @@ class Stub(BaseHTTPRequestHandler):
         if path == "/searx/search":
             if "searxfail" in q:
                 return self._json(503, {"error": "searxng exploded"})
+            if FRESH_ZERO[0] and "time_range=" in query:
+                return self._json(200, {"results": []})
             return self._json(200, {"results": [
                 {"title": "SearX result one", "url": "https://example.org/a", "content": "alpha"},
                 {"title": "SearX result two", "url": "https://example.org/b", "content": "beta"},
@@ -85,6 +88,8 @@ class Stub(BaseHTTPRequestHandler):
                 return self._json(401, {"error": {"message": "invalid brave key"}})
             if "bravefail" in q:
                 return self._json(500, {"error": {"message": "brave is down"}})
+            if FRESH_ZERO[0] and "freshness=" in query:
+                return self._json(200, {"web": {"results": []}})
             return self._json(200, {"web": {"results": [
                 {"title": "Brave result", "url": "https://brave.example/1", "description": "brave body"},
             ]}})
@@ -360,6 +365,82 @@ def main():
                        headers={"X-Lilchat": "1"})
         check("unusable folderId dropped",
               "folderId" not in json.loads(body)["chat"], body[:160])
+
+        # ── freshness: past month for news-style queries ────────────────
+        configure(searxngUrl=base + "/searx", searchProvider="none",
+                  searchRegion="en-US")
+        FRESH_ZERO[0] = False
+
+        SEEN.clear()
+        st, body = req("GET", "/search?q=us%20cpi&fresh=1")
+        data = json.loads(body)
+        hit = next(r for r in SEEN if r["path"] == "/searx/search")
+        check("a fresh search asks SearXNG for the past month",
+              "time_range=month" in hit["query"], hit["query"])
+        check("the reply says the window was applied", data.get("timeRange") == "month",
+              str(data.get("timeRange")))
+
+        SEEN.clear()
+        st, body = req("GET", "/search?q=us%20cpi")
+        hit = next(r for r in SEEN if r["path"] == "/searx/search")
+        check("an ordinary search sends no time limit", "time_range" not in hit["query"], hit["query"])
+        check("and reports no window", json.loads(body).get("timeRange") == "", body[:160])
+
+        # nothing in the past month -> asked again without the limit, once
+        FRESH_ZERO[0] = True
+        SEEN.clear()
+        st, body = req("GET", "/search?q=us%20cpi&fresh=1")
+        data = json.loads(body)
+        hits = [r for r in SEEN if r["path"] == "/searx/search"]
+        check("an empty fresh search is retried without the limit",
+              st == 200 and len(hits) == 2 and "time_range=month" in hits[0]["query"]
+              and "time_range" not in hits[1]["query"], str([h["query"] for h in hits]))
+        check("the retry answers with results and no window claim",
+              bool(data.get("results")) and data.get("timeRange") == "", body[:200])
+        FRESH_ZERO[0] = False
+
+        # each keyed provider gets its documented freshness parameter
+        configure(searchProvider="brave", apiKeys={"claude": "", "openai": "", "search": "brave-key"})
+        SEEN.clear()
+        st, body = req("GET", "/search?q=us%20cpi&fresh=1")
+        brave = next(r for r in SEEN if r["path"].startswith("/brave/"))
+        check("brave gets freshness=pm", "freshness=pm" in brave["query"], brave["query"])
+        check("brave reply claims the past month", json.loads(body).get("timeRange") == "month")
+
+        FRESH_ZERO[0] = True
+        SEEN.clear()
+        st, body = req("GET", "/search?q=us%20cpi&fresh=1")
+        brave_hits = [r for r in SEEN if r["path"].startswith("/brave/")]
+        check("brave empty fresh search retried unfiltered",
+              len(brave_hits) == 2 and "freshness=pm" in brave_hits[0]["query"]
+              and "freshness" not in brave_hits[1]["query"], str([h["query"] for h in brave_hits]))
+        FRESH_ZERO[0] = False
+
+        configure(searchProvider="tavily", apiKeys={"claude": "", "openai": "", "search": "tvly-secret"})
+        SEEN.clear()
+        req("GET", "/search?q=us%20cpi&fresh=1")
+        tv = next(r for r in SEEN if r["path"] == "/tavily/search")
+        check("tavily gets time_range=month", json.loads(tv["body"]).get("time_range") == "month",
+              tv["body"][:160])
+
+        configure(searchProvider="serper", apiKeys={"claude": "", "openai": "", "search": "serper-key"})
+        SEEN.clear()
+        req("GET", "/search?q=us%20cpi&fresh=1")
+        sp = next(r for r in SEEN if r["path"] == "/serper/search")
+        check("serper gets tbs=qdr:m", json.loads(sp["body"]).get("tbs") == "qdr:m", sp["body"][:160])
+
+        SEEN.clear()
+        req("GET", "/search?q=us%20cpi")
+        sp = next(r for r in SEEN if r["path"] == "/serper/search")
+        check("serper sends no tbs on an ordinary search", "tbs" not in json.loads(sp["body"]),
+              sp["body"][:160])
+
+        # /api/search-test passes the flag through as well
+        configure(searchProvider="none")
+        st, body = req("GET", "/api/search-test?q=us%20cpi&fresh=1")
+        d = json.loads(body)
+        check("search-test reports the window it used", d.get("ok") is True and d.get("timeRange") == "month",
+              body[:200])
 
         # ── SearXNG config writer ───────────────────────────────────────
         conf = searxng_manager.ensure_searxng_settings("http://127.0.0.1:8888")

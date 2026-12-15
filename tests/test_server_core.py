@@ -171,7 +171,7 @@ try:
 
     # ── export ────────────────────────────────────────────────────────────
     st, exp = get("/api/export")
-    check("export format and version", exp.get("format") == "lilchat" and exp.get("version") == 2,
+    check("export format and version", exp.get("format") == "lilchat" and exp.get("version") == 3,
           str(exp)[:120])
     check("export carries mode names",
           all("modeName" in c for c in exp["chats"].values()), str(list(exp["chats"])[:3]))
@@ -231,7 +231,8 @@ try:
     st, exp = get("/api/export")
     casual = next((m for m in exp.get("modes", []) if m["name"] == "Casual"), None)
     check("export lists modes and their folders in order",
-          casual is not None and casual["folders"] == ["Zeta", "Alpha"], str(casual))
+          casual is not None and [f["name"] for f in casual["folders"]] == ["Zeta", "Alpha"],
+          str(casual))
 
     # ── LILCHAT_SLOW_MS really slows the write endpoints ──────────────────
     import time as _time
@@ -272,6 +273,67 @@ try:
     check("a file without text is dropped", all(x.get("name") != "bad.md" for x in f1), str(f1))
     st, _, _ = delete(PORT, "/api/chats/attachchat")
     check("the attachment chat deletes", st == 200, str(st))
+
+    # ── follow-ups: export carries the flags, modes carry the new options ──
+    wrap = {
+        "id": "wrapchat", "modeId": "casual", "title": "wrap", "createdAt": 1700000000000,
+        "messages": [
+            {"role": "user", "content": "numbered?",
+             "files": [{"name": "n.md", "text": "1: a\n2: b", "lineNumbers": True,
+                        "removed": True}]},
+            {"role": "assistant", "content": "yes"},
+        ],
+    }
+    st, body, _ = put(PORT, "/api/chats/wrapchat", wrap)
+    check("a chat with line numbers and removed saves", st == 200, str(st))
+    st, exp = get("/api/export")
+    ef = exp["chats"]["wrapchat"]["messages"][0]["files"][0]
+    check("the export JSON carries 'removed'", ef.get("removed") is True, str(ef)[:120])
+    check("the export JSON carries 'lineNumbers'", ef.get("lineNumbers") is True, str(ef)[:120])
+    check("the export JSON carries the numbered text", ef.get("text") == "1: a\n2: b", str(ef)[:120])
+    st, _, _ = delete(PORT, "/api/chats/wrapchat")
+    check("the wrap chat deletes", st == 200, str(st))
+
+    # folder chat order round-trips, and junk ids are dropped
+    for cid, title in (("c1", "One"), ("c2", "Two")):
+        put(PORT, f"/api/chats/{cid}", {"title": title, "modeId": "casual",
+                                        "messages": [{"role": "user", "content": title}]})
+    st, cur = get("/api/modes")
+    list_ = [dict(m, folders=[{"id": "ford", "name": "Ordered", "open": True,
+                               "order": ["c2", "c1", "bad id!", "c2"]}])
+             if m["id"] == "casual" else m for m in cur["modes"]]
+    put(PORT, "/api/modes", {"modes": list_})
+    st, cur = get("/api/modes")
+    f = next(m for m in cur["modes"] if m["id"] == "casual")["folders"][0]
+    check("folder chat order is stored", f.get("order") == ["c2", "c1"],
+          str(f.get("order")))
+    st, exp = get("/api/export")
+    casual = next(m for m in exp["modes"] if m["name"] == "Casual")
+    check("the export lists the folder's chat order",
+          casual["folders"][0].get("order") == ["c2", "c1"], str(casual["folders"]))
+    check("export lists folder names in order",
+          [x["name"] for x in casual["folders"]] == ["Ordered"], str(casual["folders"]))
+
+    # a folder with no order (old data) still loads
+    list_ = [dict(m, folders=[{"id": "fold", "name": "Legacy", "open": True}])
+             if m["id"] == "casual" else m for m in cur["modes"]]
+    put(PORT, "/api/modes", {"modes": list_})
+    st, cur = get("/api/modes")
+    f = next(m for m in cur["modes"] if m["id"] == "casual")["folders"][0]
+    check("an old folder without an order gets an empty list", f.get("order") == [], str(f))
+
+    # tellDate: default off, round-trips
+    st, cur = get("/api/modes")
+    casual0 = next(m for m in cur["modes"] if m["id"] == "casual")
+    check("tellDate defaults to off", casual0.get("tellDate") is False, str(casual0.get("tellDate")))
+    list_ = [dict(m, tellDate=True) if m["id"] == "casual" else m for m in cur["modes"]]
+    put(PORT, "/api/modes", {"modes": list_})
+    st, cur = get("/api/modes")
+    check("tellDate round-trips",
+          next(m for m in cur["modes"] if m["id"] == "casual").get("tellDate") is True)
+    check("other modes keep tellDate off",
+          all(m.get("tellDate") is False for m in cur["modes"] if m["id"] != "casual"),
+          str([(m["id"], m.get("tellDate")) for m in cur["modes"]]))
 finally:
     server.shutdown()
 

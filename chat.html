@@ -163,14 +163,15 @@ body {
   position: relative;
 }
 
-/* Appears only when you're reading further up while a reply streams. */
+/* Appears only when you're reading further up while a reply streams. It sits
+   on its own row between the messages and the composer, so it can never cover
+   the search status text. */
 #input-area { position: relative; padding-right: 12px; }
 
+#latest-row { display: flex; justify-content: flex-end; padding: 2px 22px 4px; }
+#latest-row[hidden] { display: none; }
+
 #latest-btn {
-  position: absolute;
-  right: 22px;
-  bottom: 96px;
-  z-index: 5;
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
@@ -612,6 +613,8 @@ body {
 }
 .attach-chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-chip .chip-tokens { color: var(--text-3); flex: none; }
+.attach-chip .chip-lines { font-size: 10px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.attach-chip .chip-lines.on { color: var(--accent); background: var(--surface2); border-radius: 6px; }
 .attach-chip button {
   border: none;
   background: transparent;
@@ -1035,6 +1038,7 @@ body {
 }
 .folder-row:hover { background: var(--surface2); }
 .folder-row.drop-target { border-color: var(--accent); background: var(--accent-dim); }
+.chat-item.drop-target { border-color: var(--accent); }
 .folder-caret { width: 9px; font-size: 9px; color: var(--text-3); flex-shrink: 0; }
 .folder-name {
   flex: 1;
@@ -1110,7 +1114,7 @@ body {
 }
 
 /* ── Main header + model banner ──────────────────────────────────────── */
-#main { grid-template-rows: auto 1fr auto; }
+#main { grid-template-rows: auto 1fr auto auto; }
 #main-head {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -1150,6 +1154,8 @@ body {
 }
 #model-banner.show { display: flex; }
 #model-banner .small-btn { margin-left: auto; flex-shrink: 0; }
+#banner-model { max-width: 260px; font-size: 12px; padding: 3px 6px; }
+#banner-model[hidden] { display: none; }
 
 /* ── Search state + results ──────────────────────────────────────────── */
 #mode-search-hint { font-size: 11px; color: var(--text-3); }
@@ -1471,7 +1477,8 @@ body {
       <button id="head-model" title="Edit this mode"></button>
     </div>
     <div id="model-banner">
-      <span>Set a model for this mode.</span>
+      <span id="banner-text">Set a model for this mode.</span>
+      <select id="banner-model" hidden></select>
       <button class="small-btn" id="banner-edit">Open editor</button>
     </div>
   </div>
@@ -1485,7 +1492,7 @@ body {
     </div>
   </div>
 
-  <button id="latest-btn" type="button" hidden>Latest ↓</button>
+  <div id="latest-row" hidden><button id="latest-btn" type="button" hidden>Latest ↓</button></div>
 
   <div id="input-area">
     <div id="search-row">
@@ -1571,6 +1578,14 @@ body {
           <span>Tell the model its length limit<span class="field-hint"> — one sentence added to the system text</span></span>
         </label>
         <div class="wordlimit-preview" id="e-wordlimit-preview" hidden></div>
+      </div>
+
+      <div class="field" id="e-telldate-field">
+        <label class="check-row">
+          <input type="checkbox" id="e-telldate">
+          <span>Tell the model today's date<span class="field-hint"> — one line added to the system text (search modes add it to the search context anyway)</span></span>
+        </label>
+        <div class="wordlimit-preview" id="e-telldate-preview" hidden></div>
       </div>
 
       <div class="field">
@@ -1746,7 +1761,9 @@ body {
       <div class="btn-row">
         <button class="small-btn" id="about-license">License</button>
         <button class="small-btn" id="about-notices">Third-party notices</button>
+        <button class="small-btn" id="about-scroll-diag" title="Record every wheel event for 10 seconds into the app log">Scroll diagnostics</button>
       </div>
+      <span class="field-hint" id="scroll-diag-status"></span>
       <span class="field-hint">
         lilchat is free software under the GNU AGPL-3.0-or-later. Source code is
         available at <a href="https://github.com/nickmimic/lilchat" target="_blank"
@@ -1777,6 +1794,14 @@ async function apiGet(path) {
     throw new Error(e.error || `HTTP ${r.status}`);
   }
   return r.json();
+}
+
+// A line for the app log (Settings → About → Scroll diagnostics and the search
+// check both use it). Fire and forget: diagnostics never block the UI.
+function clientLog(label, text) {
+  try {
+    return apiWrite('/api/client-log', 'POST', { label, text: String(text) }).catch(() => {});
+  } catch { return Promise.resolve(); }
 }
 
 async function apiWrite(path, method, body, extraHeaders) {
@@ -1850,6 +1875,7 @@ function flushTiming(label) {
 // app stuck behind a grey sheet.
 let busyDepth = 0;
 let busyKeyTrap = null;
+let busyWheelTrap = null;
 
 function busyOn(text) {
   $('busy-text').textContent = text || 'Working…';
@@ -1862,8 +1888,12 @@ function busyOn(text) {
       e.preventDefault();
       e.stopPropagation();
     };
+    // A NAMED handler, so busyOff can take it off again. An anonymous one
+    // stayed on window forever after the first save/import and swallowed every
+    // wheel event from then on -- scrolling only worked by dragging the bar.
+    busyWheelTrap = e => { e.preventDefault(); e.stopPropagation(); };
     window.addEventListener('keydown', busyKeyTrap, true);
-    window.addEventListener('wheel', e => e.preventDefault(), { capture: true, passive: false });
+    window.addEventListener('wheel', busyWheelTrap, { capture: true, passive: false });
   }
 }
 
@@ -1872,6 +1902,10 @@ function busyOff() {
   if (busyKeyTrap) {
     window.removeEventListener('keydown', busyKeyTrap, true);
     busyKeyTrap = null;
+  }
+  if (busyWheelTrap) {
+    window.removeEventListener('wheel', busyWheelTrap, true);
+    busyWheelTrap = null;
   }
 }
 
@@ -2080,10 +2114,12 @@ function warmSearch() {
 function selectMode(id) {
   mark('mode-click');
   activeModeId = id;
+  setSearchStatus('');          // a search note belongs to the chat it was made in
   renderRail();
   updateHeader();
   updateComposerHint();
   setPanelCollapsed(false);
+  checkModelChoice();
 
   const modeNow = modeById(id);
   if (modeNow && modeNow.search) warmSearch();
@@ -2126,6 +2162,14 @@ async function saveUi() {
   } catch { /* cosmetic; never block the UI on it */ }
 }
 
+// The Getting Started mode is a guide, not a model conversation: it must
+// never ask for a model.
+const NO_MODEL_NEEDED = 'start';
+
+function needsModel(mode) {
+  return !!mode && mode.id !== NO_MODEL_NEEDED && !mode.model;
+}
+
 function updateHeader() {
   const m = activeMode();
   if (!m) return;
@@ -2133,7 +2177,103 @@ function updateHeader() {
   $('head-mode').innerHTML = `${iconMarkup(m.icon, 'mi sm')}<span>${escHtml(m.name)}</span>`;
   const providerName = { lan: 'Local', claude: 'Claude', openai: 'OpenAI' }[m.provider] || m.provider;
   $('head-model').textContent = m.model ? `${providerName} · ${m.model}` : providerName;
-  $('model-banner').classList.toggle('show', !m.model);
+  $('model-banner').classList.toggle('show', needsModel(m));
+  if (needsModel(m)) paintModelBanner(m);
+}
+
+// ── Choosing a model ──────────────────────────────────────────────────────
+// Nothing is written to a mode unless the user picks a model or there is
+// exactly one to pick: the dropdown used to *display* the first detected model
+// while the mode still had none saved.
+let modelOffer = null;         // {modeId, models, error} for the banner
+let modelCheckBusy = false;
+
+async function checkModelChoice() {
+  if (modelCheckBusy) return;
+  const active = activeMode();
+  const empty = modes.filter(m => m.provider === 'lan' && !m.model && m.id !== NO_MODEL_NEEDED);
+  if (!empty.length) {
+    modelOffer = null;
+    if (active) paintModelBanner(active);
+    return;
+  }
+  modelCheckBusy = true;
+  let data;
+  try {
+    data = await apiGet('/api/models?provider=lan');
+  } catch (e) {
+    data = { models: [], error: e.message };
+  } finally {
+    modelCheckBusy = false;
+  }
+  const models = data.models || [];
+  if (models.length === 1) {
+    const ok = await persistModels(empty.map(m => m.id), models[0]);
+    clientLog('model-check', `1 model detected (${models[0]}) → saved to ${empty.length} mode(s)`
+      + (ok ? '' : ' — save failed'));
+    return;
+  }
+  if (active && needsModel(active)) {
+    modelOffer = { modeId: active.id, models, error: data.error || '' };
+    paintModelBanner(active);
+    clientLog('model-check', models.length
+      ? `${models.length} models detected → banner dropdown for ${active.id}`
+      : `0 models detected${data.error ? ` (${data.error})` : ''} → banner message for ${active.id}`);
+  }
+}
+
+function paintModelBanner(mode) {
+  const sel = $('banner-model');
+  const text = $('banner-text');
+  const offer = modelOffer && modelOffer.modeId === mode.id ? modelOffer : null;
+  if (!offer) {
+    if (sel.dataset.mode !== mode.id) {
+      text.textContent = 'Set a model for this mode.';
+      sel.hidden = true;
+    }
+    return;
+  }
+  const models = offer.models || [];
+  if (models.length > 1) {
+    if (sel.dataset.mode === mode.id && !sel.hidden) return;   // keep the open picker
+    text.textContent = 'Choose a model for this mode:';
+    sel.innerHTML = '';
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = 'Choose a model…';
+    sel.appendChild(ph);
+    models.forEach(id => {
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = id;
+      sel.appendChild(o);
+    });
+    sel.value = '';
+    sel.dataset.mode = mode.id;
+    sel.hidden = false;
+  } else {
+    const url = (settings && settings.llmBaseUrl) || 'the model server';
+    text.textContent = offer.error
+      ? `Could not reach the model server at ${url}`
+      : `No models returned at ${url}`;
+    sel.hidden = true;
+    sel.dataset.mode = mode.id;
+  }
+}
+
+async function persistModels(ids, model) {
+  const want = new Set(ids);
+  const list = modes.map(m => (want.has(m.id) && !m.model ? { ...m, model } : m));
+  try {
+    modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
+  } catch (e) {
+    console.warn('could not save model:', e);
+    return false;
+  }
+  modelOffer = null;
+  renderRail();
+  updateHeader();
+  return true;
 }
 
 function updateComposerHint() {
@@ -2175,7 +2315,9 @@ function renderChatList() {
   });
 
   folders.forEach(f => {
-    const items = byFolder.get(f.id);
+    // A folder keeps its own order (drag, or Move up / Move down); chats it
+    // has never had an order for fall back to newest first.
+    const items = orderFolderItems(f, byFolder.get(f.id));
     list.appendChild(folderRow(f, items));
     if (f.open) items.forEach(entry => list.appendChild(chatRow(entry, true)));
   });
@@ -2207,6 +2349,55 @@ function renderChatList() {
   if (!folders.length && !loose.length) {
     list.innerHTML = '<div class="panel-empty">No chats yet.</div>';
   }
+}
+
+// Chats in a folder, in the folder's remembered order; anything the folder has
+// no position for yet follows, newest first.
+function orderFolderItems(folder, items) {
+  const order = Array.isArray(folder.order) ? folder.order : [];
+  const rank = new Map(order.map((id, i) => [id, i]));
+  return [...items].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : order.length;
+    const rb = rank.has(b.id) ? rank.get(b.id) : order.length;
+    return (ra - rb) || ((b.updatedAt || 0) - (a.updatedAt || 0));
+  });
+}
+
+function folderChatIds(folderId) {
+  const mode = activeMode();
+  const folder = ((mode && mode.folders) || []).find(f => f.id === folderId);
+  if (!folder) return [];
+  const items = chatIndex.filter(e => e.modeId === mode.id && e.folderId === folderId);
+  return orderFolderItems(folder, items).map(e => e.id);
+}
+
+async function saveFolderOrder(folderId, ids) {
+  const mode = activeMode();
+  if (!mode) return;
+  const folders = (mode.folders || []).map(f => (f.id === folderId ? { ...f, order: ids } : f));
+  await saveModeFolders(folders);
+}
+
+// Drag-to-reorder: dragId lands where targetId was.
+async function reorderChatInFolder(dragId, targetId, folderId) {
+  if (dragId === targetId) return;
+  const ids = folderChatIds(folderId);
+  const from = ids.indexOf(dragId);
+  const to = ids.indexOf(targetId);
+  if (from < 0 || to < 0) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, dragId);
+  await saveFolderOrder(folderId, ids);
+}
+
+// Move up / Move down in the chat's menu: one step at a time.
+async function moveChatInFolder(chatId, folderId, delta) {
+  const ids = folderChatIds(folderId);
+  const i = ids.indexOf(chatId);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  await saveFolderOrder(folderId, ids);
 }
 
 function sectionLabel(list, text) {
@@ -2286,6 +2477,7 @@ function chatRow(entry, inFolder) {
     <span class="chat-item-label">${escHtml(entry.title || 'Untitled')}</span>
     <button class="chat-item-act" data-act="rename" title="Rename">✎</button>
     <button class="chat-item-act" data-act="move" title="Move to folder">📁</button>
+    <button class="chat-item-act" data-act="menu" title="More: move up, move down, delete">⋯</button>
     <button class="chat-item-act del" data-act="delete" title="Delete">✕</button>`;
 
   item.addEventListener('click', e => {
@@ -2294,6 +2486,7 @@ function chatRow(entry, inFolder) {
       e.stopPropagation();
       if (act.dataset.act === 'rename') startRename(entry.id);
       else if (act.dataset.act === 'move') moveChatDialog(entry.id);
+      else if (act.dataset.act === 'menu') chatMenu(entry, inFolder);
       else deleteChat(entry.id);
       return;
     }
@@ -2304,7 +2497,51 @@ function chatRow(entry, inFolder) {
     e.dataTransfer.setData('text/lilchat-chat', entry.id);
     e.dataTransfer.effectAllowed = 'move';
   });
+
+  // Inside a folder a chat can be dragged over another to take its place. The
+  // folder header handles "drop to file", so this only answers for siblings.
+  if (inFolder && entry.folderId) {
+    item.addEventListener('dragover', e => {
+      if (![...e.dataTransfer.types].includes('text/lilchat-chat')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      item.classList.add('drop-target');
+    });
+    item.addEventListener('dragleave', () => item.classList.remove('drop-target'));
+    item.addEventListener('drop', e => {
+      if (![...e.dataTransfer.types].includes('text/lilchat-chat')) return;
+      const dragId = e.dataTransfer.getData('text/lilchat-chat');
+      e.preventDefault();
+      e.stopPropagation();
+      item.classList.remove('drop-target');
+      if (dragId && dragId !== entry.id) reorderChatInFolder(dragId, entry.id, entry.folderId);
+    });
+  }
   return item;
+}
+
+// One menu for a chat: the same actions as the little buttons, plus ordering
+// when the chat lives in a folder.
+async function chatMenu(entry, inFolder) {
+  const res = await askDialog({
+    title: entry.title || 'Untitled',
+    bodyHTML: `<p class="field-hint">${inFolder
+      ? 'Inside a folder: drag it onto another chat, or use Move up / Move down.'
+      : 'Drag the chat onto a folder header to file it.'}</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      ...(inFolder ? [{ label: 'Move up', value: 'up' }, { label: 'Move down', value: 'down' }] : []),
+      { label: 'Rename…', value: 'rename' },
+      { label: 'Move to folder…', value: 'move' },
+      { label: 'Delete', value: 'delete', danger: true },
+    ],
+  });
+  if (!res) return;
+  if (res.action === 'up') await moveChatInFolder(entry.id, entry.folderId, -1);
+  else if (res.action === 'down') await moveChatInFolder(entry.id, entry.folderId, 1);
+  else if (res.action === 'rename') startRename(entry.id);
+  else if (res.action === 'move') moveChatDialog(entry.id);
+  else if (res.action === 'delete') deleteChat(entry.id);
 }
 
 // ── Folders ───────────────────────────────────────────────────────────────
@@ -2451,14 +2688,35 @@ async function deleteFolder(folderId) {
 }
 
 async function moveChatToFolder(chatId, folderId) {
+  let prev = null;
   try {
     const chat = chats[chatId] || await apiGet(`/api/chats/${encodeURIComponent(chatId)}`);
     chats[chatId] = chat;
+    prev = chat.folderId || null;
     if (folderId) chat.folderId = folderId;
     else delete chat.folderId;
     await persistChat(chat);
   } catch (e) {
     return appendStatus('Could not move chat: ' + e.message, true);
+  }
+  // A chat filed into a folder goes to the end of it; one that leaves drops
+  // out of its old folder's order.
+  const mode = activeMode();
+  if (mode && mode.folders && mode.folders.length) {
+    let touched = false;
+    const folders = mode.folders.map(f => {
+      const order = Array.isArray(f.order) ? f.order : [];
+      if (f.id === folderId && !order.includes(chatId)) {
+        touched = true;
+        return { ...f, order: [...order, chatId] };
+      }
+      if (prev && f.id === prev && prev !== folderId && order.includes(chatId)) {
+        touched = true;
+        return { ...f, order: order.filter(id => id !== chatId) };
+      }
+      return f;
+    });
+    if (touched) return saveModeFolders(folders);
   }
   renderChatList();
 }
@@ -2536,6 +2794,7 @@ async function openChat(id) {
     return appendStatus('Could not open chat: ' + e.message, true);
   }
   mark('chat-loaded');
+  setSearchStatus('');
   pendingAttachments = [];
   renderAttachChips();
   activeChatId = id;
@@ -2568,6 +2827,7 @@ async function deleteChat(id) {
 
 function newChat() {
   activeChatId = null;
+  setSearchStatus('');
   clearMessages();
   renderChatList();
   saveUi();
@@ -2603,6 +2863,8 @@ function nearBottom() {
 function showLatest(on) {
   const btn = $('latest-btn');
   if (btn) btn.hidden = !on;
+  const row = $('latest-row');
+  if (row) row.hidden = !on;
 }
 
 // Programmatic jumps must not look like the reader scrolling away, so they
@@ -2787,6 +3049,7 @@ function appendSearchNote(query, results, meta = {}, container = null) {
   const bits = [`Searched “${query}”`];
   bits.push(results.length ? `${results.length} result${results.length === 1 ? '' : 's'}` : 'no results');
   if (source) bits.push(source);
+  if (meta.timeRange === 'month') bits.push('(past month)');
   if (meta.error) bits.push('unavailable');
 
   const head = document.createElement('div');
@@ -3030,25 +3293,79 @@ function cleanSearchQuery(text) {
   return q || String(text || '').trim().slice(0, 80);
 }
 
-// If every title is about something else, say so instead of pretending the
-// model had evidence.
-function looksUnrelated(query, results) {
-  if (!results.length) return false;
-  const skip = new Set(['the', 'and', 'for', 'with', 'from', 'about', 'what',
-                        'who', 'when', 'where', 'this', 'that']);
-  const words = (String(query).toLowerCase().match(/[a-z0-9]{3,}/g) || [])
-    .filter(w => !skip.has(w));
-  if (!words.length) return false;
-  return results.every(r => {
-    // Title or snippet: an acronym like "CPI" often lives in the snippet only.
-    const hay = `${r.title || ''} ${r.content || ''}`.toLowerCase();
-    return !words.some(w => hay.includes(w));
-  });
+// If every result is about something else, say so instead of pretending the
+// model had evidence. Compared on content words only (function words dropped),
+// across title AND snippet, with the abbreviations people actually type folded
+// onto one spelling ("Fed" = "federal reserve", "US" = "United States").
+const UNRELATED_STOP = new Set((
+  'the a an and or but of to in on at by for with from about as into onto than then ' +
+  'is are was were be been being am do does did done has have had having ' +
+  'will would shall should can could may might must ' +
+  'what which who whom whose when where why how that this these those there here ' +
+  'it its i me my we our us you your he she they them their his her ' +
+  'not no so if too very just also any some all more most much many ' +
+  'today now currently current next last latest new news tell give show explain know ' +
+  'please get find search look up regarding let lets say said ' +
+  'time date day week month year'
+).split(/\s+/));
+
+// Two-letter terms worth keeping after stop words are dropped.
+const SHORT_TERMS = new Set(['us', 'uk', 'un', 'eu', 'ai']);
+
+// Fold common ways of saying the same thing onto one spelling. Applied to the
+// query and to every title/snippet, so either side may use either form.
+const ALIAS_FOLDS = [
+  [/\bunited states(?: of america)?\b/g, ' us '],
+  [/\bu\.?s\.?a?\.?(?=\s|$)/g, ' us '],
+  [/\bamerica(?:n)?\b/g, ' us '],
+  [/\bfederal reserve(?: system)?\b/g, ' fed '],
+  [/\bfomc\b/g, ' fed '],
+  [/\bunited kingdom\b/g, ' uk '],
+  [/\bu\.?k\.?(?=\s|$)/g, ' uk '],
+  [/\bbritain\b|\bbritish\b/g, ' uk '],
+  [/\bunited nations\b/g, ' un '],
+  [/\beuropean union\b/g, ' eu '],
+  [/\bconsumer price index\b/g, ' cpi '],
+  [/\bgross domestic product\b/g, ' gdp '],
+  [/\bartificial intelligence\b/g, ' ai '],
+];
+
+function foldTerms(text) {
+  let t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim() + ' ';
+  for (const [re, to] of ALIAS_FOLDS) t = t.replace(re, to);
+  return t.replace(/\s+/g, ' ').trim();
 }
 
-async function searchWeb(query) {
+function stemWord(w) {
+  if (w.length > 4 && w.endsWith('ies')) return w.slice(0, -3) + 'y';
+  if (w.length > 4 && w.endsWith('ing')) return w.slice(0, -3);
+  if (w.length > 3 && w.endsWith('es')) return w.slice(0, -2);
+  if (w.length > 3 && w.endsWith('s')) return w.slice(0, -1);
+  return w;
+}
+
+function contentWords(text) {
+  return foldTerms(text).split(' ').map(stemWord)
+    .filter(w => w && !UNRELATED_STOP.has(w) && (w.length >= 3 || SHORT_TERMS.has(w)));
+}
+
+// Returns what it compared so the app log can show the reasoning:
+// {unrelated, words, hits, results}.
+function looksUnrelated(query, results) {
+  const words = [...new Set(contentWords(query))];
+  if (!results.length || !words.length) return { unrelated: false, words, hits: 0, results: results.length };
+  let hits = 0;
+  for (const r of results) {
+    const hay = new Set(contentWords(`${r.title || ''} ${r.content || ''}`));
+    if (words.some(w => hay.has(w))) hits++;
+  }
+  return { unrelated: hits === 0, words, hits, results: results.length };
+}
+
+async function searchWeb(query, fresh = false) {
   const lang = (settings && settings.searchRegion) || 'en-US';
-  const url = `/search?q=${encodeURIComponent(query)}&lang=${encodeURIComponent(lang)}`;
+  const url = `/search?q=${encodeURIComponent(query)}&lang=${encodeURIComponent(lang)}`
+            + (fresh ? '&fresh=1' : '');
   let resp;
   try {
     resp = await fetch(url);
@@ -3065,6 +3382,7 @@ async function searchWeb(query) {
   return {
     backend: data.backend || 'searxng',
     fallback: !!data.fallback,
+    timeRange: data.timeRange || '',
     results: (data.results || []).slice(0, 3).map(r => ({
       title: r.title,
       url: r.url,
@@ -3074,14 +3392,44 @@ async function searchWeb(query) {
   };
 }
 
-function buildSearchCtx(query, results, thinking) {
+function buildSearchCtx(query, results, thinking, timeRange = '') {
   // Each result carries its own domain, so the model can weigh bls.gov over
   // a blog without guessing from the URL path.
   const items = results.map((r, i) =>
     `[${i+1}] ${domainOf(r.url)} — ${r.title}\nURL: ${r.url}\n${r.content}`
   ).join('\n\n');
   const tail = thinking ? '' : ' /no_think';
-  return `The user asked: "${query}"\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2].${tail}`;
+  const fresh = timeRange === 'month' ? ' These results are limited to the past month.' : '';
+  return `The user asked: "${query}"\n\n${todayLine()}${fresh}\n\nWeb search results:\n\n${items}\n\nAnswer in at most 8 sentences. Cite as [1] [2].${tail}`;
+}
+
+// "what's the date", "what time is it", "what day is it today": the clock on
+// this Mac answers these, so a web search is pure noise. Only a message whose
+// words are about the date/time and nothing else counts.
+const DATE_WORDS = new Set((
+  'what whats what\'s what’s is are was were it it\'s its the a an of today today\'s todays ' +
+  'now right current currently exactly date day time todays week weekday month year please ' +
+  'tell me do you know can could say and at this moment'
+).split(/\s+/));
+
+function isDateQuestion(text) {
+  const t = String(text || '').trim();
+  if (!t || t.split(/\s+/).length > 10) return false;
+  const words = t.toLowerCase().replace(/[’']/g, "'").match(/[a-z']+/g) || [];
+  if (!words.length) return false;
+  const rest = words.filter(w => !DATE_WORDS.has(w));
+  if (rest.length) return false;
+  return /\b(date|day|time|today|now|weekday)\b/.test(words.join(' '));
+}
+
+function dateAnswerCtx(text) {
+  const d = new Date();
+  const asksTime = /\btime\b/.test(String(text).toLowerCase());
+  const parts = [todayLine()];
+  if (asksTime) {
+    parts.push(`The local time is ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`);
+  }
+  return `${parts.join(' ')}\n\nThe user asked: "${text}"\n\nAnswer using that line. Be brief.`;
 }
 
 const READ_CHARS = 3000;    // about 750 tokens of page text
@@ -3176,9 +3524,12 @@ async function runSearch(original) {
                   && !(lastStatus && lastStatus.searxng);
   setSearchStatus(warming ? 'Starting search…' : 'Searching…', 'busy');
 
+  // News-style questions ask for the past month first; the server retries once
+  // without the limit if that comes back empty.
+  const fresh = NEWS_RE.test(String(original || ''));
   let found;
   try {
-    found = await searchWeb(query);
+    found = await searchWeb(query, fresh);
   } catch (e) {
     setSearchStatus('Search unavailable — answering without it', 'warn', true);
     console.warn('search failed:', e.message);
@@ -3188,7 +3539,7 @@ async function runSearch(original) {
   }
 
   const results = found.results;
-  const meta = { backend: found.backend };
+  const meta = { backend: found.backend, timeRange: found.timeRange || '' };
   const mode = activeMode();
 
   if (!results.length) {
@@ -3199,8 +3550,14 @@ async function runSearch(original) {
   }
 
   const compact = results.map(r => ({ title: r.title, url: r.url, auth: !!r.auth }));
-  const unrelated = looksUnrelated(original, results);
+  const rel = looksUnrelated(original, results);
+  const unrelated = rel.unrelated;
   if (unrelated) meta.unrelated = true;
+  clientLog('search-check',
+    `"${original}" compared [${rel.words.join(', ')}] — ${rel.hits}/${rel.results} `
+    + `results matched${unrelated ? ' → unrelated warning' : ''}`
+    + (meta.timeRange === 'month' ? ' (past month)' : ''));
+  console.log('search-check:', rel);
 
   let page = null;
   if (mode.readTop) {
@@ -3223,11 +3580,14 @@ async function runSearch(original) {
 
   const via = found.backend === 'searxng' ? 'SearXNG' : found.backend;
   let status = `${results.length} result${results.length === 1 ? '' : 's'} · ${via}`;
+  if (meta.timeRange === 'month') status += ' · past month';
   if (page) status += ` · read ${page.host}`;
-  if (unrelated) setSearchStatus('Results look unrelated to your question', 'warn', true);
-  else setSearchStatus(status);
+  // The "unrelated" warning lives in this turn's search note, not in the
+  // composer: a sticky composer line outlived the search that produced it and
+  // followed the user into modes that do not even search.
+  setSearchStatus(status);
 
-  let ctx = buildSearchCtx(original, results, !!mode.thinking);
+  let ctx = buildSearchCtx(original, results, !!mode.thinking, meta.timeRange);
   if (page) ctx += `\n\nTop result page (${page.host}):\n${page.text}`;
 
   return { ctx, sources: results };
@@ -3241,6 +3601,7 @@ function rememberSearch(query, results, meta = {}) {
       query,
       results,
       backend: meta.backend || '',
+      timeRange: meta.timeRange || '',
       unrelated: !!meta.unrelated,
       error: meta.error || '',
       page: meta.page || null,
@@ -3327,6 +3688,8 @@ function systemText(mode) {
   if (mode.wordLimit) {
     parts.push(`Keep replies under about ${wordBudget(mode.maxTokens)} words.`);
   }
+  // Search modes get the date inside the search context instead.
+  if (mode.tellDate && !mode.search) parts.push(todayLine());
   return parts.join('\n\n');
 }
 
@@ -3514,6 +3877,20 @@ function attachWith(items, skipped) {
   $('attach-note').title = skipped.map(s => `${s.name}: ${s.reason}`).join('\n');
 }
 
+// "1: line", "2: line": how the model gets to talk about line numbers.
+function applyLineNumbers(text) {
+  return String(text || '').split('\n').map((line, i) => `${i + 1}: ${line}`).join('\n');
+}
+
+// What this pending attachment will actually send.
+function pendingChars(file) {
+  return (file.lineNumbers ? applyLineNumbers(file.text) : String(file.text || '')).length;
+}
+
+function pendingTokens(file) {
+  return Math.max(1, Math.round(pendingChars(file) / 4));
+}
+
 function renderAttachChips() {
   const box = $('attach-chips');
   box.innerHTML = '';
@@ -3521,13 +3898,27 @@ function renderAttachChips() {
   pendingAttachments.forEach((file, i) => {
     const chip = document.createElement('span');
     chip.className = 'attach-chip';
-    chip.title = `${file.name} — ${file.chars.toLocaleString()} characters`;
+    chip.title = `${file.name} — ${pendingChars(file).toLocaleString()} characters`
+               + (file.lineNumbers ? ', every line numbered' : '');
     const name = document.createElement('span');
     name.className = 'chip-name';
     name.textContent = file.name;
     const tokens = document.createElement('span');
     tokens.className = 'chip-tokens';
-    tokens.textContent = `~${file.tokens} tokens`;
+    tokens.textContent = `~${pendingTokens(file)} tokens`;
+    const lines = document.createElement('button');
+    lines.type = 'button';
+    lines.className = 'chip-lines' + (file.lineNumbers ? ' on' : '');
+    lines.textContent = '1:';
+    lines.title = file.lineNumbers
+      ? 'Line numbers are on — click to send the text as it is'
+      : 'Number every line ("1: ", "2: "…) so the model can answer “what is line 2?”';
+    lines.setAttribute('aria-pressed', file.lineNumbers ? 'true' : 'false');
+    lines.addEventListener('click', e => {
+      e.stopPropagation();
+      file.lineNumbers = !file.lineNumbers;
+      renderAttachChips();
+    });
     const del = document.createElement('button');
     del.type = 'button';
     del.title = 'Remove attachment';
@@ -3537,7 +3928,7 @@ function renderAttachChips() {
       renderAttachChips();
       $('attach-note').textContent = '';
     });
-    chip.append(name, tokens, del);
+    chip.append(name, tokens, lines, del);
     box.appendChild(chip);
   });
   renderContextMeter();
@@ -3704,6 +4095,14 @@ function makeFileChip(f, owner) {
   tokens.textContent = `~${f.tokens}`;
   chip.append(name, tokens);
 
+  if (f.lineNumbers) {
+    const ln = document.createElement('span');
+    ln.className = 'chip-flag';
+    ln.textContent = 'lines';
+    ln.title = 'Sent with line numbers ("1: ", "2: "…)';
+    chip.appendChild(ln);
+  }
+
   if (f.removed) {
     const flag = document.createElement('span');
     flag.className = 'chip-flag';
@@ -3763,7 +4162,7 @@ function renderContextMeter() {
   const mode = activeMode();
   const warnAt = (mode && mode.contextWarn) || 6000;
   const tokens = (chat ? contextTokens() : 0)
-                + pendingAttachments.reduce((n, a) => n + a.tokens, 0);
+                + pendingAttachments.reduce((n, a) => n + pendingTokens(a), 0);
   el.textContent = `~${tokens.toLocaleString()} tokens in context`;
   el.className = tokens > warnAt ? 'warn' : '';
   el.title = tokens > warnAt
@@ -3863,12 +4262,17 @@ async function send(textOverride) {
   // The file text is stored on the message, not just its name and size: only
   // the text lets the next request in this chat include it again. Capped per
   // file so one message cannot bloat the chat file.
-  const savedFiles = sentFiles.map(f => ({
-    name: f.name,
-    text: String(f.text || '').slice(0, MAX_FILE_TEXT),
-    chars: f.chars,
-    tokens: f.tokens,
-  }));
+  const savedFiles = sentFiles.map(f => {
+    const base = String(f.text || '').slice(0, MAX_FILE_TEXT);
+    const body = f.lineNumbers ? applyLineNumbers(base) : base;
+    return {
+      name: f.name,
+      text: body,
+      chars: body.length,
+      tokens: Math.max(1, Math.round(body.length / 4)),
+      ...(f.lineNumbers ? { lineNumbers: true } : {}),
+    };
+  });
   const userMsg = {
     role: 'user',
     content: text,
@@ -3883,7 +4287,11 @@ async function send(textOverride) {
   const detectedUrl = extractUrl(text);
   const searchOn = mode.search && !!settings.searxngUrl;
 
-  if (detectedUrl) {
+  if (isDateQuestion(text)) {
+    // Answered from this Mac's clock; a web search would only add noise.
+    apiContent = dateAnswerCtx(text) + filesBlock(userMsg);
+    setSearchStatus('Answered from this Mac\'s date');
+  } else if (detectedUrl) {
     setSearchStatus('Fetching page…', 'busy');
     try {
       const pageText = await fetchUrl(detectedUrl);
@@ -4058,6 +4466,18 @@ function updateWordLimitPreview() {
   box.textContent = on ? `Added to the system text: “Keep replies under about ${n} words.”` : '';
 }
 
+function todayLine() {
+  const d = new Date();
+  return `Today's date is ${d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}.`;
+}
+
+function updateTellDatePreview() {
+  const on = $('e-telldate').checked;
+  const box = $('e-telldate-preview');
+  box.hidden = !on;
+  box.textContent = on ? `Added to the system text: “${todayLine()}”` : '';
+}
+
 function showManualModel(manual) {
   $('e-model-select').hidden = manual;
   $('e-model-text').hidden = !manual;
@@ -4065,9 +4485,12 @@ function showManualModel(manual) {
   if (manual) $('e-model-text').focus();
 }
 
+let modelsReady = false;
+
 async function loadModels(provider, current) {
   const token = ++modelRequest;
   const sel = $('e-model-select');
+  modelsReady = false;
   sel.innerHTML = '<option value="">Detecting models…</option>';
   sel.disabled = true;
   $('e-model-hint').textContent = '';
@@ -4080,6 +4503,7 @@ async function loadModels(provider, current) {
     data = { models: [], error: e.message };
   }
   if (token !== modelRequest) return;      // provider changed while fetching
+  modelsReady = true;
 
   const models = data.models || [];
   if (!models.length) {
@@ -4093,6 +4517,14 @@ async function loadModels(provider, current) {
   }
 
   sel.innerHTML = '';
+  if (!current) {
+    // Empty means empty: show a placeholder instead of the first detected
+    // model, which used to look chosen while nothing was saved.
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = 'Select a model…';
+    sel.appendChild(ph);
+  }
   models.forEach(id => {
     const o = document.createElement('option');
     o.value = id;
@@ -4106,10 +4538,23 @@ async function loadModels(provider, current) {
     sel.appendChild(o);
   }
   sel.disabled = false;
-  sel.value = current || models[0];
   showManualModel(false);
   $('e-model-text').value = '';
+  $('e-model-hint').className = 'field-hint';
   $('e-model-hint').textContent = `${models.length} model${models.length === 1 ? '' : 's'} detected.`;
+
+  if (current && models.includes(current)) {
+    sel.value = current;
+  } else if (!current && models.length === 1) {
+    // One model on offer: take it, and save it to the mode straight away.
+    sel.value = models[0];
+    if (editorDraft && editorDraft.id) {
+      editorDraft.model = models[0];
+      persistModels([editorDraft.id], models[0]);
+    }
+  } else {
+    sel.value = '';
+  }
 }
 
 function updateThinkingVisibility() {
@@ -4141,6 +4586,8 @@ function openEditor(modeId) {
   $('e-prompt').value = editorDraft.systemPrompt || '';
   $('editor-delete').style.display = editorIsNew ? 'none' : '';
   $('e-wordlimit').checked = !!editorDraft.wordLimit;
+  $('e-telldate').checked = !!editorDraft.tellDate;
+  updateTellDatePreview();
   renderSkillList();
   updateThinkingVisibility();
   updateWordLimitPreview();
@@ -4223,10 +4670,10 @@ async function saveEditor() {
   if (!name) { $('e-name').focus(); return; }
 
   const manual = !$('e-model-text').hidden;
-  const picked = manual ? $('e-model-text').value : $('e-model-select').value;
+  const picked = (manual ? $('e-model-text').value : $('e-model-select').value || '').trim();
   // While detection is still running the select has no value; keep what the
   // mode already had instead of silently saving an empty model.
-  const model = (picked || editorDraft.model || '').trim();
+  const model = (picked || (!modelsReady ? editorDraft.model : '') || '').trim();
   const provider = $('e-provider').value;
   const maxTokens = Math.max(64, Math.min(32768, parseInt($('e-maxtokens').value, 10) || 1024));
   const draft = {
@@ -4242,6 +4689,7 @@ async function saveEditor() {
     contextWarn: Math.max(500, Math.min(200000, parseInt($('e-contextwarn').value, 10) || 6000)),
     systemPrompt: $('e-prompt').value,
     wordLimit: $('e-wordlimit').checked,
+    tellDate: $('e-telldate').checked,
   };
   if (editorIsNew) draft.id = 'm' + genId();
 
@@ -4428,6 +4876,7 @@ async function refreshStatus(forSettings) {
   lastStatus = st;
   mark('status-arrived');
   renderStatusChips(st);
+  if (st && st.llm) checkModelChoice();     // the model server may have just come up
   if (forSettings) {
     $('settings-status').textContent = st
       ? `LLM ${st.llm ? 'reachable' : 'not reachable'} · Search ${st.searchOk ? 'ready'
@@ -4573,6 +5022,7 @@ $('rail-settings').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', closeSettings);
 $('about-license').addEventListener('click', () => showDocument('license'));
 $('about-notices').addEventListener('click', () => showDocument('third-party-notices'));
+$('about-scroll-diag').addEventListener('click', startScrollDiagnostics);
 $('settings-overlay').addEventListener('click', e => {
   if (e.target === $('settings-overlay')) closeSettings();
 });
@@ -4759,10 +5209,13 @@ async function importChatFiles(files) {
   await withBusy('Importing…', async () => {
   let added = 0, dup = 0, skippedEmpty = 0;
   const exportedFolderOrder = [];
+  const exportedFolderOrders = new Map();     // folder name (lower) -> [chat ids]
+  const exportedFolderNames = new Map();      // folder name (lower) -> name as written
   const labels = new Set();
   const seenIds = new Set(chatIndex.map(c => c.id));
   const seenSource = new Set(chatIndex.map(c => c.sourceId).filter(Boolean));
   const pending = [];
+  const importing = new Set();
 
   for (const file of files) {
     let json;
@@ -4784,7 +5237,13 @@ async function importChatFiles(files) {
       const names = match ? (match.folders || [])
                           : json.modes.flatMap(m => (m && m.folders) || []);
       for (const n of names) {
-        if (n && !exportedFolderOrder.includes(n)) exportedFolderOrder.push(n);
+        // Old exports list folders as plain names; new ones add the chat order.
+        const nm = typeof n === 'string' ? n : (n && n.name);
+        if (!nm) continue;
+        if (!exportedFolderOrder.includes(nm)) exportedFolderOrder.push(nm);
+        const key = nm.trim().toLowerCase();
+        if (n && Array.isArray(n.order)) exportedFolderOrders.set(key, n.order);
+        if (!exportedFolderNames.has(key)) exportedFolderNames.set(key, nm);
       }
     }
 
@@ -4796,6 +5255,7 @@ async function importChatFiles(files) {
       seenIds.add(id);
       if (chat.sourceId) seenSource.add(chat.sourceId);
       pending.push(chat);
+      importing.add(id);
     }
   }
 
@@ -4815,18 +5275,28 @@ async function importChatFiles(files) {
     if (!fid) {
       fid = 'f' + genId();
       folderByName.set(key, fid);
-      addedFolders.push({ id: fid, name: clean, open: true });
+      const order = (exportedFolderOrders.get(key) || []).filter(id => importing.has(id));
+      addedFolders.push({ id: fid, name: clean, open: true, order });
     }
     return fid;
   };
 
   exportedFolderOrder.forEach(ensureFolder);        // keep the original order
 
+  // A chat listed in a folder's order belongs to that folder even when the
+  // chat itself does not repeat the folder's name.
+  const folderOfChat = new Map();
+  for (const [key, ids] of exportedFolderOrders) {
+    const nm = exportedFolderNames.get(key) || key;
+    for (const id of ids) if (importing.has(id)) folderOfChat.set(id, nm);
+  }
+
   for (const chat of pending) {
     const folderName = String(chat.folderName || '').trim();
     delete chat.folderName;
-    if (!folderName) continue;
-    chat.folderId = ensureFolder(folderName);
+    if (folderName) { chat.folderId = ensureFolder(folderName); continue; }
+    const byOrder = folderOfChat.get(chat.id);
+    if (byOrder) chat.folderId = ensureFolder(byOrder);
   }
 
   if (addedFolders.length && targetMode) {
@@ -4891,6 +5361,12 @@ $('restore-getting-started').addEventListener('click', () => {
 // ── Wiring ────────────────────────────────────────────────────────────────
 $('add-mode-btn').addEventListener('click', () => openEditor(null));
 $('banner-edit').addEventListener('click', () => openEditor(activeModeId));
+$('banner-model').addEventListener('change', async e => {
+  const id = e.target.value;
+  const m = activeMode();
+  if (!id || !m) return;
+  await persistModels([m.id], id);
+});
 $('panel-edit').addEventListener('click', () => openEditor(activeModeId));
 $('head-model').addEventListener('click', () => openEditor(activeModeId));
 $('panel-toggle').addEventListener('click', () => setPanelCollapsed(!panelCollapsed));
@@ -4913,6 +5389,10 @@ $('e-prompt').addEventListener('input', updateTokenTotal);
 $('e-wordlimit').addEventListener('change', () => {
   if (editorDraft) editorDraft.wordLimit = $('e-wordlimit').checked;
   updateWordLimitPreview();
+});
+$('e-telldate').addEventListener('change', () => {
+  if (editorDraft) editorDraft.tellDate = $('e-telldate').checked;
+  updateTellDatePreview();
 });
 
 $('e-maxtokens').addEventListener('input', () => {
@@ -5057,23 +5537,106 @@ async function init() {
   requestAnimationFrame(() => refreshStatus(false));
   autoResize();
 
+  flushTiming('init');          // before any chat opens, so its marks are its own
+
   // Reopen the chat you were last in. The tour is forced exactly once, on a
   // brand-new install; after that the flag in settings keeps it quiet.
   const lastChat = settings.ui && settings.ui.lastChat;
   const guideShown = !!(settings.ui && settings.ui.guideShown);
   if (lastChat && activeModeId && chatIndex.some(c => c.id === lastChat && c.modeId === activeModeId)) {
     openChat(lastChat);
-  } else if (startMode && activeModeId === startMode.id && !guideShown
-             && chatIndex.some(c => c.id === 'start-chat')) {
-    settings.ui.guideShown = true;
-    openChat('start-chat');
-    saveUi();
+  } else if (startMode && activeModeId === startMode.id && !guideShown) {
+    if (!chatIndex.some(c => c.id === 'start-chat')) {
+      // The seed may have landed after the parallel chat list was answered.
+      try {
+        chatIndex = (await apiGet('/api/chats')).chats || chatIndex;
+        renderChatList();
+      } catch {}
+    }
+    if (chatIndex.some(c => c.id === 'start-chat')) {
+      settings.ui.guideShown = true;
+      await openChat('start-chat');
+      saveUi();
+    }
   }
 
-  flushTiming('init');
+  reportFirstPaint();
+  checkModelChoice();         // picks the only detected model, or fills the banner
+}
 
+// One line to the app log describing what the first paint contained. The page
+// has no devtools when it runs inside the app, and "the guide was not on
+// screen" is exactly the kind of thing only the page can tell us.
+function reportFirstPaint() {
   const mode = activeMode();
-  if (mode && !mode.model && mode.id !== 'start') openEditor(mode.id);
+  const rows = document.querySelectorAll('#messages .msg-row').length;
+  const first = document.querySelector('#messages .msg-row .bubble');
+  const payload = {
+    mode: activeModeId || '',
+    chat: activeChatId || '',
+    rows,
+    guide: chatIndex.some(c => c.id === 'start-chat'),
+    banner: $('model-banner').classList.contains('show'),
+    model: (mode && mode.model) || '',
+    firstText: first ? first.textContent.trim().slice(0, 60) : '',
+  };
+  window.__firstPaint = payload;
+  clientLog('first-paint', JSON.stringify(payload));
+}
+
+// ── Scroll diagnostics ────────────────────────────────────────────────────
+// For ten seconds, every wheel event the webview receives is written to the
+// app log: deltas, deltaMode, ctrl, whether something called preventDefault,
+// and which element got it. Passive observer only: it never blocks a scroll.
+let scrollDiagTimer = null;
+
+function describeNode(el) {
+  if (!el || el.nodeType !== 1) return String(el);
+  const tag = el.tagName.toLowerCase();
+  const id = el.id ? `#${el.id}` : '';
+  const cls = (!el.id && typeof el.className === 'string' && el.className)
+    ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+  return tag + id + cls;
+}
+
+function startScrollDiagnostics() {
+  const status = $('scroll-diag-status');
+  if (scrollDiagTimer) {
+    clearTimeout(scrollDiagTimer);
+    scrollDiagTimer = null;
+  }
+  const events = [];
+  let total = 0;
+  const onWheel = e => {
+    total++;
+    if (events.length >= 400) return;
+    const t = e.target && e.target.nodeType === 1 ? e.target : null;
+    events.push({
+      t: Math.round(e.timeStamp),
+      dx: Math.round(e.deltaX * 100) / 100,
+      dy: Math.round(e.deltaY * 100) / 100,
+      mode: e.deltaMode,
+      ctrl: e.ctrlKey,
+      prevented: e.defaultPrevented,
+      target: describeNode(t),
+      busy: busyDepth > 0,
+    });
+  };
+  window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+  if (status) status.textContent = 'Recording wheel events for 10 seconds… now scroll.';
+  const window_ms = Number(window.__scrollDiagMs) > 0 ? Number(window.__scrollDiagMs) : 10000;
+  scrollDiagTimer = setTimeout(async () => {
+    window.removeEventListener('wheel', onWheel, true);
+    scrollDiagTimer = null;
+    const note = `Logged ${total} wheel event${total === 1 ? '' : 's'} to the app log.`;
+    if (status) status.textContent = note;
+    try {
+      await apiWrite('/api/client-log', 'POST', {
+        label: 'scroll',
+        text: events.length ? events : [{ note: 'no wheel events arrived' }],
+      });
+    } catch { /* the log is a diagnostic; never block the UI on it */ }
+  }, window_ms);
 }
 
 init();

@@ -383,7 +383,15 @@ def cap_per_domain(results: list[dict], per_domain: int = 2) -> list[dict]:
     return out
 
 
-def provider_search(provider: str, key: str, query: str, region: str):
+# How each keyed provider asks for "the past month". Only the engines whose
+# parameter name and value are documented are listed; anything else is skipped
+# rather than guessed.
+FRESHNESS_PARAM = {"brave": ("freshness", "pm"),
+                   "tavily": ("time_range", "month"),
+                   "serper": ("tbs", "qdr:m")}
+
+
+def provider_search(provider: str, key: str, query: str, region: str, fresh: bool = False):
     """Brave / Tavily / Serper. Returns (results, error).
 
     Endpoints and response shapes are the ones documented in late 2026; the
@@ -391,6 +399,7 @@ def provider_search(provider: str, key: str, query: str, region: str):
     provider still agree.
     """
     country, lang = region_parts(region)
+    fresh_kv = FRESHNESS_PARAM.get(provider) if fresh else None
 
     if provider == "brave":
         qs = {"q": query, "count": str(SEARCH_RESULTS)}
@@ -398,6 +407,8 @@ def provider_search(provider: str, key: str, query: str, region: str):
             qs["country"] = country
         if lang:
             qs["search_lang"] = lang
+        if fresh_kv:
+            qs[fresh_kv[0]] = fresh_kv[1]
         url = f"{BRAVE_BASE}/res/v1/web/search?" + urllib.parse.urlencode(qs)
         data, err = _http_json(url, {"Accept": "application/json",
                                      "X-Subscription-Token": key})
@@ -407,10 +418,11 @@ def provider_search(provider: str, key: str, query: str, region: str):
         return results, err
 
     if provider == "tavily":
-        data, err = _http_json(f"{TAVILY_BASE}/search", {"Accept": "application/json"},
-                               {"api_key": key, "query": query,
-                                "max_results": SEARCH_RESULTS,
-                                "search_depth": "basic"})
+        body = {"api_key": key, "query": query, "max_results": SEARCH_RESULTS,
+                "search_depth": "basic"}
+        if fresh_kv:
+            body[fresh_kv[0]] = fresh_kv[1]
+        data, err = _http_json(f"{TAVILY_BASE}/search", {"Accept": "application/json"}, body)
         results = _clean_results((data or {}).get("results") or [])
         return results, err
 
@@ -420,6 +432,8 @@ def provider_search(provider: str, key: str, query: str, region: str):
             body["gl"] = country.lower()
         if lang:
             body["hl"] = lang
+        if fresh_kv:
+            body[fresh_kv[0]] = fresh_kv[1]
         data, err = _http_json(f"{SERPER_BASE}/search",
                                {"X-API-KEY": key, "Accept": "application/json"}, body)
         rows = (data or {}).get("organic") or []
@@ -430,33 +444,42 @@ def provider_search(provider: str, key: str, query: str, region: str):
     return [], "unknown provider"
 
 
-def searx_search(base: str, query: str, region: str):
+def searx_search(base: str, query: str, region: str, time_range: str = ""):
     """SearXNG's JSON API. Returns (results, error)."""
     qs = {"q": query, "format": "json"}
     if region and region != "auto":
         qs["language"] = region            # en-US, de-DE, … SearXNG accepts both
+    if time_range:
+        qs["time_range"] = time_range      # day | week | month | year
     url = f"{base.rstrip('/')}/search?" + urllib.parse.urlencode(qs)
     data, err = _http_json(url, {"Accept": "application/json"})
     results = _clean_results((data or {}).get("results") or [])
     return results, err
 
 
-def run_search(query: str, region: str = ""):
+def run_search(query: str, region: str = "", fresh: bool = False):
     """Keyed provider first (if a key is saved), SearXNG second.
 
-    Returns (payload, error). payload = {results, backend, fallback}.
+    `fresh` asks for the past month for news-style questions; if that returns
+    nothing the same query is asked again without the limit, once.
+    Returns (payload, error). payload = {results, backend, fallback, timeRange}.
     """
     s = store.load_settings()
     region = (region or s.get("searchRegion") or "en-US").strip()
     provider = s.get("searchProvider", "none")
     key = s.get("apiKeys", {}).get("search", "")
     notes = []
+    window = "month" if fresh else ""
 
     if provider in ("brave", "tavily", "serper") and key:
-        results, err = provider_search(provider, key, query, region)
+        results, err = provider_search(provider, key, query, region, fresh=bool(window))
+        used = window
+        if not results and window:
+            results, err = provider_search(provider, key, query, region)
+            used = ""
         if results:
             return {"results": choose_results(results), "backend": provider,
-                    "fallback": False}, ""
+                    "fallback": False, "timeRange": used}, ""
         notes.append(f"{provider}: {err or 'no results'}")
 
     base = s.get("searxngUrl", "")
@@ -476,10 +499,15 @@ def run_search(query: str, region: str = ""):
     except Exception as e:                      # never let this break search
         print(f"lilchat: could not start SearXNG: {e}", flush=True)
 
-    results, err = searx_search(base, query, region)
+    used = window
+    results, err = searx_search(base, query, region, time_range=window) if window else (None, "")
+    if not results:
+        # Nothing in the past month (or no limit asked): ask again unfiltered.
+        used = ""
+        results, err = searx_search(base, query, region)
     if results:
         return {"results": choose_results(results), "backend": "searxng",
-                "fallback": bool(notes)}, ""
+                "fallback": bool(notes), "timeRange": used}, ""
     notes.append(f"SearXNG: {err or 'no results'}")
     return None, "; ".join(notes)
 
@@ -651,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.restore_getting_started()
         if parsed.path == "/api/timing":
             return self.client_timing()
+        if parsed.path == "/api/client-log":
+            return self.client_log()
         if parsed.path == "/api/searxng-start":
             return self.start_searxng()
         self._err(404, "not found")
@@ -756,7 +786,8 @@ class Handler(BaseHTTPRequestHandler):
         if not query:
             return self._err(400, "missing q")
         lang = (qs.get("lang") or [""])[0].strip()
-        payload, err = run_search(query, lang)
+        fresh = (qs.get("fresh") or [""])[0] in ("1", "true", "yes")
+        payload, err = run_search(query, lang, fresh=fresh)
         if payload is None:
             return self._err(502, err or "search failed")
         self._json(200, payload)
@@ -1095,13 +1126,15 @@ class Handler(BaseHTTPRequestHandler):
     def api_search_test(self, parsed):
         q = (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0].strip()[:200]
         q = q or "latest news"
-        payload, err = run_search(q)
+        fresh = (urllib.parse.parse_qs(parsed.query).get("fresh") or [""])[0] in ("1", "true")
+        payload, err = run_search(q, fresh=fresh)
         if payload is None:
             return self._json(200, {"ok": False, "query": q, "backend": "", "count": 0,
-                                    "first": "", "error": err})
+                                    "first": "", "error": err, "timeRange": ""})
         first = payload["results"][0]["title"] if payload["results"] else ""
         self._json(200, {"ok": True, "query": q, "backend": payload["backend"],
                          "fallback": bool(payload.get("fallback")),
+                         "timeRange": payload.get("timeRange", ""),
                          "count": len(payload["results"]), "first": first, "error": ""})
 
     # ── API: getting started ─────────────────────────────────────────────
@@ -1180,6 +1213,37 @@ class Handler(BaseHTTPRequestHandler):
                 flush=True)
         self._json(200, {"ok": True})
 
+    def client_log(self):
+        """Lines the page wants in the app log.
+
+        Used by Settings → About → Scroll diagnostics (every wheel event for
+        ten seconds) and by the search check (which words it compared). The
+        page cannot write files, and these are the only way to see what the
+        webview actually received.
+        """
+        raw = self._json_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        if not isinstance(data, dict):
+            return self._err(400, "expected a JSON object")
+        label = str(data.get("label") or "note")[:24].replace(" ", "-")
+        text = data.get("text")
+        if isinstance(text, list):
+            for ev in text[:500]:
+                if isinstance(ev, dict):
+                    line = "client " + label + ": " + json.dumps(ev, ensure_ascii=False)[:400]
+                    _remember_client_log(line)
+                    print(line, flush=True)
+        elif text is not None:
+            line = f"client {label}: {str(text)[:2000]}"
+            _remember_client_log(line)
+            print(line, flush=True)
+        self._json(200, {"ok": True})
+
     def start_searxng(self):
         """Warm SearXNG up without waiting for a search.
 
@@ -1226,6 +1290,16 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+# The last few hundred lines the page sent to the app log. In memory only, for
+# the in-process test suites to read; nothing serves this over HTTP.
+CLIENT_LOG: list[str] = []
+
+
+def _remember_client_log(line: str) -> None:
+    CLIENT_LOG.append(line)
+    del CLIENT_LOG[:-300]
+
+
 def export_payload() -> dict:
     """Every chat plus the name of its mode and folder, so an export stays
     readable and import can rebuild folders without ids."""
@@ -1240,12 +1314,17 @@ def export_payload() -> dict:
         chat["folderName"] = folders.get(mid, {}).get(fid, "") if fid else ""
     return {
         "format": "lilchat",
-        "version": 2,
+        "version": 3,
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        # Mode names and their folders, in the order they appear in the app, so
-        # an import can rebuild the sidebar exactly as it was.
+        # Mode names and their folders, in the order they appear in the app,
+        # with each folder's chat order, so an import rebuilds the sidebar
+        # exactly as it was. (Version 2 exports listed folders as plain names;
+        # the importer still accepts those.)
         "modes": [{"name": m.get("name", ""),
-                   "folders": [f.get("name", "") for f in m.get("folders", [])]}
+                   "folders": [{"name": f.get("name", ""),
+                                "order": [cid for cid in f.get("order", [])
+                                          if cid in chats]}
+                               for f in m.get("folders", [])]}
                   for m in modes],
         "chats": chats,
     }

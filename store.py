@@ -276,7 +276,28 @@ def _rebuild_index() -> list[dict]:
     return entries
 
 
+_seed_done = False
+
+
+def ensure_seeded() -> None:
+    """Make sure a fresh install has its guide chat before anyone lists chats.
+
+    The page asks for /api/modes and /api/chats in parallel; seeding lived in
+    load_modes(), so the chat list could be answered first and the Getting
+    Started chat was missing on the very first paint.
+    """
+    global _seed_done
+    if _seed_done:
+        return
+    _seed_done = True
+    try:
+        load_modes()
+    except Exception as e:                      # never break a list over this
+        print(f"lilchat: could not seed the guide chat: {e}", flush=True)
+
+
 def chat_index() -> list[dict]:
+    ensure_seeded()
     with _lock:
         idx = read_json(index_path(), None)
         if not isinstance(idx, list):
@@ -343,6 +364,8 @@ def clean_message(msg):
                  "chars": len(body), "tokens": max(1, round(len(body) / 4))}
         if item.get("removed") is True:
             entry["removed"] = True
+        if item.get("lineNumbers") is True:
+            entry["lineNumbers"] = True
         clean.append(entry)
     if clean:
         msg["files"] = clean
@@ -415,6 +438,7 @@ def all_chats() -> dict:
 MODE_PROVIDERS = ("lan", "claude", "openai")
 MAX_MODES = 40
 MAX_FOLDERS = 30
+MAX_ORDER = 500          # chat ids remembered per folder
 MAX_PROMPT = 200_000
 
 # ── Getting Started ──────────────────────────────────────────────────────
@@ -570,7 +594,15 @@ def normalize_folders(raw) -> list[dict]:
         if fid in seen:
             continue
         seen.add(fid)
-        out.append({"id": fid, "name": name, "open": bool(item.get("open", True))})
+        order = []
+        for cid in item.get("order") or []:
+            cid = str(cid)
+            if _ID_RE.match(cid) and cid not in order:
+                order.append(cid)
+            if len(order) >= MAX_ORDER:
+                break
+        out.append({"id": fid, "name": name, "open": bool(item.get("open", True)),
+                    "order": order})
         if len(out) >= MAX_FOLDERS:
             break
     return out
@@ -644,6 +676,8 @@ def normalize_mode(raw: dict, index: int = 0) -> dict:
         # default only for the built-in Search mode, including for installs
         # that predate the option.
         "readTop": bool(raw.get("readTop", mid == "search")),
+        # One line with today's date, for modes that do not search.
+        "tellDate": bool(raw.get("tellDate", False)),
     }
 
 
