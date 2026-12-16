@@ -8,6 +8,8 @@ CDN scripts, nothing added to the model's context that you did not configure.
 - **Requires:** Apple Silicon (arm64) and macOS 11 or later. There is no Intel build.
 - **Licence:** AGPL-3.0-or-later. Search is bundled (SearXNG, also AGPL-3.0-or-later).
 
+![lilchat chat window](docs/images/search.png)
+
 ## Install
 
 1. Open the `.dmg` and drag **lilchat** onto the Applications shortcut.
@@ -182,6 +184,8 @@ and an unreachable model. Nothing touches your real data: each suite gets a
 throwaway directory.
 
 ## Modes
+
+![Modes editor](docs/images/mode-settings.png)
 
 The mode sidebar on the left lists modes. Clicking one opens its most recent
 chat in the chat sidebar; clicking the active mode folds that sidebar away.
