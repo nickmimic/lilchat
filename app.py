@@ -332,11 +332,76 @@ def cleanup() -> None:
 
 
 # ── JS bridge ────────────────────────────────────────────────────────────
-TEXT_FILE_TYPES = ("Text and code files (*.md;*.markdown;*.txt;*.rst;*.org;*.py;*.js;*.mjs;"
-                   "*.ts;*.tsx;*.jsx;*.rb;*.go;*.rs;*.java;*.kt;*.c;*.h;*.cc;*.cpp;*.hpp;*.cs;"
-                   "*.swift;*.php;*.lua;*.r;*.sh;*.zsh;*.sql;*.css;*.scss;*.html;*.htm;*.xml;"
-                   "*.json;*.yaml;*.yml;*.toml;*.ini;*.cfg;*.conf;*.csv;*.tsv;*.log;*.tex;*.diff)",
-                   "All files (*.*)")
+# pywebview validates every filter before opening the dialog (its own
+# parse_file_type: a description of letters and spaces, then extensions), and a
+# bad one raises inside the bridge call, which the page sees as "nothing
+# happened". tests/test_picker_api.py runs each filter through that validator.
+SAVE_FILE_TYPES = ("JSON files (*.json)",)
+
+
+def mixed_open_panel() -> list[str] | None:
+    """One macOS open panel that takes files, folders, or both at once.
+
+    pywebview's create_file_dialog is either files or folders, so this asks
+    NSOpenPanel directly. Like pywebview, the panel runs on the main thread
+    (runModal blocks its thread) and this side waits on a semaphore; bridge
+    calls arrive on a worker thread. No type filter: folders must stay
+    pickable, and anything unreadable is reported by name after the pick.
+    """
+    from AppKit import NSFileHandlingPanelOKButton, NSOpenPanel
+    from PyObjCTools import AppHelper
+
+    picked: list[str] = []
+
+    def run():
+        try:
+            panel = NSOpenPanel.openPanel()
+            panel.setTitle_("Attach files or folders")
+            panel.setMessage_("Pick files, folders, or both. Folders are searched for readable files.")
+            panel.setPrompt_("Attach")
+            panel.setCanChooseFiles_(True)
+            panel.setCanChooseDirectories_(True)
+            panel.setAllowsMultipleSelection_(True)
+            panel.setCanCreateDirectories_(False)
+            panel.setResolvesAliases_(True)
+            if panel.runModal() == NSFileHandlingPanelOKButton:
+                picked.extend(str(u.path()) for u in panel.URLs())
+        finally:
+            done.release()
+
+    done = threading.Semaphore(0)
+    if threading.current_thread() is threading.main_thread():
+        run()
+    else:
+        AppHelper.callAfter(run)
+        done.acquire()
+    return picked or None
+
+
+def merge_folder_walks(walks: list[dict]) -> dict | None:
+    """One review list for the folders picked together; None if none were."""
+    if not walks:
+        return None
+    if len(walks) == 1:
+        return walks[0]
+    files: list[dict] = []
+    skipped: list[dict] = []
+    cut_off = False
+    for walk in walks:
+        head = os.path.basename(str(walk.get("root") or "").rstrip(os.sep)) or "folder"
+        for item in walk.get("files", []):
+            if len(files) >= attachments.MAX_FILES:
+                cut_off = True
+                break
+            files.append({**item, "name": f"{head}/{item['name']}"})
+        for item in walk.get("skipped", []):
+            skipped.append({**item, "name": f"{head}/{item['name']}"})
+        cut_off = cut_off or bool(walk.get("cut_off"))
+    total = sum(f.get("chars") or 0 for f in files)
+    tokens = (max(1, round(total / 4)) if any(f.get("chars") for f in files) else 0) \
+        + sum(f.get("tokens") or 0 for f in files if f.get("image"))
+    return {"root": f"{len(walks)} folders", "files": files, "skipped": skipped,
+            "chars": total, "tokens": tokens, "cut_off": cut_off}
 
 
 class Api:
@@ -349,6 +414,9 @@ class Api:
 
     def __init__(self):
         self.window = None
+        # Paths the dialogs handed back. ocr_pdf and pdf_pages only ever open
+        # one of these: a path the user picked, never one the page names.
+        self._picked: set[str] = set()
 
     def _window(self):
         window = self.window or webview.active_window()
@@ -356,22 +424,43 @@ class Api:
             raise RuntimeError("no window")
         return window
 
-    def pick_files(self):
-        """Open dialog -> attachments (text only, sizes capped)."""
-        result = self._window().create_file_dialog(
-            webview.FileDialog.OPEN, allow_multiple=True, file_types=TEXT_FILE_TYPES)
-        if not result:
-            return {"files": [], "skipped": [], "cancelled": True}
-        paths = [result] if isinstance(result, str) else list(result)
-        return {**attachments.gather(paths), "cancelled": False}
+    def pick_any(self):
+        """One dialog -> files read, folders as a reviewable list.
 
-    def pick_folder(self):
-        """Folder dialog -> a reviewable list of the text files inside."""
-        result = self._window().create_file_dialog(webview.FileDialog.FOLDER)
-        if not result:
-            return {"files": [], "skipped": [], "cancelled": True}
-        root = result[0] if isinstance(result, (list, tuple)) else result
-        return {**attachments.walk_folder(root), "cancelled": False}
+        Text, PDF, Word and pictures are read here (sizes capped). A PDF with
+        no text layer comes back in pendingOcr; the page asks the user and
+        then calls ocr_pdf() with that same path. Folders are only listed —
+        the page shows them with checkboxes before anything is attached.
+        """
+        paths = mixed_open_panel()
+        if not paths:
+            return {"files": [], "skipped": [], "pendingOcr": [], "folder": None,
+                    "cancelled": True}
+        files = [q for q in paths if not os.path.isdir(q)]
+        folders = [q for q in paths if os.path.isdir(q)]
+        self._picked.update(files)
+        out = {**attachments.gather(files), "cancelled": False}
+        out["folder"] = merge_folder_walks([attachments.walk_folder(q) for q in folders])
+        return out
+
+    def ocr_pdf(self, path: str, name: str = ""):
+        """Read a scanned PDF the picker returned; progress goes to the busy bar."""
+        if not isinstance(path, str) or path not in self._picked or not os.path.isfile(path):
+            return {"files": [], "skipped": [{"name": str(name or path), "reason": "not a file you picked"}],
+                    "pendingOcr": [], "chars": 0, "tokens": 0}
+        return attachments.read_ocr(path=path, name=os.path.basename(path))
+
+    def pdf_pages(self, path: str, name: str = "", pages=None):
+        """Render chosen pages of a picked PDF as pictures for a vision model."""
+        if not isinstance(path, str) or path not in self._picked or not os.path.isfile(path):
+            return {"images": [], "error": "not a file you picked"}
+        return attachments.read_pdf_pages(path=path, name=os.path.basename(path), pages=pages)
+
+    def docx_pictures(self, path: str, name: str = ""):
+        """Pictures embedded in a picked Word file, for a vision model."""
+        if not isinstance(path, str) or path not in self._picked or not os.path.isfile(path):
+            return {"images": [], "error": "not a file you picked"}
+        return attachments.read_docx_pictures(path=path, name=os.path.basename(path))
 
     def reveal_log(self):
         """Show the log in Finder — used by the "still loading" hint."""
@@ -386,7 +475,7 @@ class Api:
         result = window.create_file_dialog(
             webview.FileDialog.SAVE,
             save_filename=filename,
-            file_types=("JSON files (*.json)",),
+            file_types=SAVE_FILE_TYPES,
         )
         if not result:
             return None                      # user cancelled

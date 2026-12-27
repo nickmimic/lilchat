@@ -15,6 +15,8 @@ from harness import PROJECT, check, summary  # noqa: E402
 html = open(os.path.join(PROJECT, "chat.html"), encoding="utf-8").read()
 app = open(os.path.join(PROJECT, "app.py"), encoding="utf-8").read()
 proxy_src = open(os.path.join(PROJECT, "proxy.py"), encoding="utf-8").read()
+store_src = open(os.path.join(PROJECT, "store.py"), encoding="utf-8").read()
+extract_src = open(os.path.join(PROJECT, "extract.py"), encoding="utf-8").read()
 
 # ── loading sheet ────────────────────────────────────────────────────────
 check("loading sheet exists before the script", '<div id="boot"' in html)
@@ -73,7 +75,7 @@ check("LILCHAT_SLOW_MS exists", "LILCHAT_SLOW_MS" in proxy_src)
 check("a sent message keeps its file text", "files: savedFiles" in html
       and "String(f.text || '').slice(0, MAX_FILE_TEXT)" in html)
 check("history turns re-send their attachments",
-      "content: String(m.content || '') + filesBlock(m)" in html)
+      "content: messageContent(m, String(m.content || '') + filesBlock(m), !!mode.vision)" in html)
 check("removed files are skipped in the request",
       "filter(f => f && !f.removed" in html)
 check("chips can be turned off and back on", "chip-toggle" in html
@@ -116,7 +118,16 @@ check("the Getting Started mode never asks for a model",
 check("the banner has its own model dropdown",
       'id="banner-model"' in html and "banner-model').addEventListener('change'" in html)
 check("a single detected model is saved, not just displayed",
-      "models.length === 1" in html and "persistModels(empty.map(m => m.id), models[0])" in html)
+      "models.length === 1" in html and "persistModels(empty.map(m => m.id), models[0], modelVision[models[0]])" in html)
+check("saving a model also sets whether it can see images",
+      "vision: sees" in html and "looksLikeVisionModel(model)" in html
+      and "The model server says this model can see images." in html)
+check("the length limit and today's date are on by default on the server",
+      '"wordLimit": bool(raw.get("wordLimit", True))' in store_src
+      and '"tellDate": bool(raw.get("tellDate", True))' in store_src
+      and "MODES_VERSION = 2" in store_src)
+check("the server passes on any vision capability the model list states",
+      '\"vision\": sees' in proxy_src and '"vlm"' in proxy_src)
 check("the editor select shows a placeholder for an empty model",
       "ph.textContent = 'Select a model…'" in html)
 check("the editor no longer auto-opens on a missing model at init",
@@ -134,6 +145,43 @@ check("chats inside a folder can be dragged and moved by menu",
       "reorderChatInFolder" in html and "moveChatInFolder" in html and "chatMenu" in html
       and "Move up" in html and "Move down" in html)
 check("export carries the folder order as objects", '"order": [cid for cid' in proxy_src)
+
+# ── documents, pictures and vision models ────────────────────────────────
+check("documents and pictures are attachable",
+      "ATTACH_DOCS = new Set(['.pdf', '.doc', '.docx'])" in html
+      and "ATTACH_IMAGES = new Set" in html and "not supported yet" in html)
+check("a picture is only sent when the mode can see images",
+      "not set to see images" in html and "if (pendingAttachments.some(f => f.image) && !mode.vision)" in html
+      and "const imgs = vision ? imageFilesOf(m) : [];" in html)
+check("OpenAI gets image_url parts and Claude gets image blocks",
+      "type: 'image_url', image_url: { url: f.image }" in html
+      and "type: 'image', source: { type: 'base64'" in html and "toClaudeMessages" in html)
+check("an image removed from context is not sent again",
+      "f && !f.removed && typeof f.image === 'string'" in html)
+check("a scanned PDF asks first over 10 pages, then blocks with a bar",
+      "OCR_ASK_PAGES = 10" in html and "This PDF is a scan" in html
+      and "Import with OCR" in html and "withBlocking" in html)
+check("the chat shows dots as soon as Send is pressed, labelled with the search step",
+      "showTyping();\n\n  let sources" in html and "setTypingLabel(text)" in html
+      and "typing-label" in html and "function setTypingLabel" in html)
+check("the busy bar is fed by server-sent progress, not a timer",
+      "new EventSource('/api/ocr-progress')" in html and "setInterval" not in html.split("function watchOcrProgress")[1][:600])
+check("the mode editor has the images checkbox",
+      'id="e-vision"' in html and "This model can see images" in html)
+check("PDF page pictures are offered on the chip only for vision modes",
+      "chip-img" in html and "toggleDocPictures" in html and "pagesAdded" in html)
+check("with vision on, a document's pictures go along without a click",
+      "autoDocPictures" in html and "docx_pictures" in html
+      and "function toggleDocPictures" in html)
+check("a chip is not cut off: its name wraps instead of ending in an ellipsis",
+      "text-overflow: ellipsis; white-space: nowrap" not in html.split(".attach-chip {")[1][:400]
+      and "overflow-wrap: anywhere" in html)
+check("the extraction engine handles PDF, docx, doc, images and OCR",
+      "find_tables" in extract_src and "to_markdown" in extract_src
+      and "VNRecognizeTextRequest" in extract_src and "textutil" in extract_src
+      and "not quoted" not in extract_src and "was excluded — text only" in extract_src)
+check("a vision model is pre-ticked by name on both sides",
+      "looks_like_vision_model" in store_src and "looksLikeVisionModel" in html)
 
 # ── no stray test hooks in the shipped page ──────────────────────────────
 check("page has no leftover debug endpoints",

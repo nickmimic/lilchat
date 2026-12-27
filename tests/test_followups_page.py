@@ -177,6 +177,53 @@ SCENARIO = r"""
   clearChat();
   await wait(120);
 
+  // ── 1b. dots in the chat while the search is still in flight ─────────
+  result.activityTypingBefore = !!$('typing-ind');
+  let releaseSearch = null;
+  const stubFetch = window.fetch;
+  window.fetch = async (u, o) => {
+    if (String(u).startsWith('/search') && String(u).includes('slowprobe')) {
+      return await new Promise(res => { releaseSearch = () => res(stubFetch(u, o)); });
+    }
+    return stubFetch(u, o);
+  };
+  $('user-input').value = 'slowprobe: when is the next fed decision?';
+  $('send-btn').click();
+  await waitFor(() => !!releaseSearch, 4000);
+  await wait(150);
+  const typingEl = $('typing-ind');
+  const dotEl = typingEl && typingEl.querySelector('.dot');
+  const lblEl = typingEl && typingEl.querySelector('.typing-label');
+  result.activity = {
+    idleBefore: !result.activityTypingBefore,
+    shown: !!typingEl,
+    dots: typingEl ? typingEl.querySelectorAll('.dot').length : 0,
+    inMessages: !!(typingEl && typingEl.closest('#messages')),
+    label: lblEl ? lblEl.textContent : '',
+    labelShown: !!(lblEl && !lblEl.hidden),
+    composer: $('search-status').textContent,
+    lastRow: !!typingEl && typingEl === $('messages').lastElementChild,
+    anim: dotEl ? getComputedStyle(dotEl).animationName : '',
+  };
+  // Reading a page: the composer status and the chat label move together.
+  setSearchStatus('Reading bbc.com…', 'busy');
+  result.activity.reading = (document.querySelector('#typing-ind .typing-label') || {}).textContent || '';
+  releaseSearch();
+  await waitFor(() => !isStreaming, 9000);
+  await wait(200);
+  result.activity.after = {
+    typingGone: !$('typing-ind'),
+    order: [...$('messages').children].map(r => {
+      if (r.id === 'typing-ind') return 'typing';
+      if (r.classList.contains('searchnote')) return 'searchnote';
+      if (r.classList.contains('msg-row')) return r.classList.contains('user') ? 'user' : 'assistant';
+      return r.className || r.tagName;
+    }),
+  };
+  window.fetch = stubFetch;
+  clearChat();
+  await wait(150);
+
   // ── 2. the Fed question must not be called unrelated ──────────────────
   const checkMark = proxyLogMark();
   function proxyLogMark() { return result.searches.length; }
@@ -420,6 +467,23 @@ def work():
         st = got.get("statusAfterSwitch") or {}
         check("switching to a mode without search clears the composer status",
               st.get("text") == "" and st.get("cls") == "", str(st))
+
+        ac = got.get("activity") or {}
+        print("      activity:", json.dumps(ac)[:400])
+        check("nothing lingers in the chat before Send", ac.get("idleBefore") is True)
+        check("while a search is in flight the chat shows the bouncing dots",
+              ac.get("shown") is True and ac.get("dots") == 3 and ac.get("inMessages") is True
+              and ac.get("anim") == "bounce" and ac.get("lastRow") is True, str(ac))
+        check("the dots carry the step, same as the composer status",
+              ac.get("labelShown") is True and "earch" in (ac.get("label") or "")
+              and ac.get("composer") == ac.get("label"), str(ac))
+        check("reading a page updates the label in the chat too",
+              ac.get("reading") == "Reading bbc.com…", str(ac.get("reading")))
+        aft = ac.get("after") or {}
+        check("when the reply starts the dots go and the note sits above it",
+              aft.get("typingGone") is True
+              and (aft.get("order") or [])[:3] == ["user", "searchnote", "assistant"],
+              str(aft.get("order")))
 
         fed = got.get("fed") or {}
         fednotes = " | ".join(fed.get("notes") or [])

@@ -38,9 +38,15 @@ try:
     check("csv is accepted", attachments.skip_reason(csv) is None)
     check("a file without an extension is refused",
           attachments.skip_reason(noext) is not None, str(attachments.skip_reason(noext)))
-    check("pdf says there is no PDF support",
-          "PDF" in (attachments.skip_reason(pdf) or ""), str(attachments.skip_reason(pdf)))
-    check("a binary extension is refused", attachments.skip_reason(binary) is not None)
+    check("a .pdf is allowed through to the extractor", attachments.skip_reason(pdf) is None)
+    item, why = attachments.read_item(pdf)
+    check("a broken PDF comes back with a plain reason",
+          item is None and "not a readable PDF" in (why or ""), str(why))
+    check("a binary extension is refused with a reason",
+          "not supported" in (attachments.skip_reason(binary) or ""), str(attachments.skip_reason(binary)))
+    tiny = [write("a.docx", "PK"), write("b.png", "x"), write("c.doc", "x")]
+    check("a .docx, a picture and a .doc are allowed through",
+          all(attachments.skip_reason(f) is None for f in tiny), str([attachments.skip_reason(f) for f in tiny]))
     check("hidden files are refused",
           attachments.skip_reason(hidden) == "hidden file", str(attachments.skip_reason(hidden)))
     check("an oversized file is refused",

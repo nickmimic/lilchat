@@ -63,7 +63,12 @@ try:
           "41017942909eb759cf3f0ed820d7b8001582ef0a" in notices
           and "github.com/searxng/searxng/tree/" in notices)
     check("the notices say the engine is unmodified", "unmodified upstream code" in notices)
-    check("the notices cover the app's own packages", "pywebview" in notices and "pyobjc-core" in notices)
+    check("the notices cover the app's own packages",
+          all(name in notices for name in ("pywebview", "pyobjc-core", "pymupdf",
+                                           "pyobjc-framework-Vision")))
+    check("the notices state PyMuPDF's licence and source",
+          "PyMuPDF" in notices and "AGPL-3.0-or-later" in notices
+          and "github.com/pymupdf/PyMuPDF" in notices)
     check("the notices flag the licences worth a second look",
           "MPL-2.0" in notices and "PyInstaller exception" in notices)
     check("the notices carry the full licence text",
@@ -163,6 +168,13 @@ try:
               str(plist.get("LSMinimumSystemVersion", "")).startswith("11"),
               str(plist.get("LSMinimumSystemVersion")))
         check("the bundle is arm64 only", plist.get("LSArchitecturePriority") == ["arm64"])
+        frameworks = os.path.join(PROJECT, "dist", "lilchat.app", "Contents", "Frameworks")
+        fw_names = os.listdir(frameworks) if os.path.isdir(frameworks) else []
+        check("the bundle carries PyMuPDF's engine (libmupdf.dylib)",
+              "libmupdf.dylib" in fw_names and os.path.isdir(os.path.join(frameworks, "pymupdf")),
+              str([n for n in fw_names if "mupdf" in n]))
+        check("the bundle leaves out PyMuPDF's layout models (50 MB unused)",
+              not os.path.exists(os.path.join(app_resources, "pymupdf", "layout")))
     else:
         print("      (no dist/lilchat.app; bundle checks skipped)")
 finally:

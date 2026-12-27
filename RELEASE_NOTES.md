@@ -27,12 +27,41 @@ Stop button that stops the model.
 - **Streaming you can stop** — replies stream token by token; **Stop** keeps
   what arrived, marks it, and offers Continue. The server closes the upstream
   connection, so the model stops computing.
-- **Attachments** — text files and folders from the macOS picker. The text is
-  stored with the message and re-sent on every later turn in that chat, so
-  "what does it say?" then "how many times does it say test?" works. A chip's ✕
-  takes a file out of future requests; the chat keeps the text, and the flag is
-  saved. A `1:` toggle on each pending chip numbers every line so the model can
-  answer "what is line 2?".
+- **Search shows it is working** — the chat shows the bouncing dots the moment
+  Send is pressed, with the current step beside them (“Searching…”,
+  “Reading bbc.com…”, mirrored from the composer status); it used to stay empty
+  until the model started writing.
+- **New defaults** — *Tell the model its length limit* and *Tell the model today's
+  date* are on for new modes and switched on once for existing ones (a mode
+  can still turn either off). *This model can see images* is ticked
+  automatically when the model's name says it is a vision model or the model
+  server reports it; the mode editor says which, and a non-vision mode that
+  gets a picture explains how to enable it rather than failing silently.
+- **One picker** — **+ → Files or folders…** opens one macOS panel that takes
+  files, folders, or both at once (⌘-click). Folders come back as a checklist;
+  a browser client, which cannot pick both, keeps the two entries.
+- **Attachments** — text files, folders, **PDFs, Word files and pictures** from
+  the macOS picker (or the browser's file input on a LAN client).
+  - PDFs: text and page markers, tables as Markdown, a note where a picture was
+    left out; scanned PDFs are read with Apple's Vision OCR — straight away
+    under 10 pages behind a blocking progress bar, after asking (with a time
+    estimate) above that.
+  - Word: `.docx` keeps headings, lists, bold/italic, links and tables; old
+    `.doc` is converted to plain text and says so.
+  - Pictures: PNG, JPEG, WebP, GIF, BMP, TIFF, and the pictures inside a PDF
+    or a Word file, are sent to vision-language models as image parts — only
+    for modes with *This model can see images* ticked (pre-ticked for names
+    like Qwen-VL, LLaVA, Gemma 3, GPT-4o, Claude). With vision on they go
+    along on their own when the document is attached; the chip's `img` button
+    takes them back out, and the file's text says they are attached. Claude
+    gets base64 image blocks, the rest image URLs.
+  - Chips show their whole name and tags — a long name wraps onto a second
+    line instead of being cut off with an ellipsis.
+  - The text is stored with the message and re-sent on every later turn in that
+    chat, so "what does it say?" then "how many times does it say test?" works.
+    A chip's ✕ takes a file or picture out of future requests; the chat keeps
+    it, and the flag is saved. A `1:` toggle on each pending chip numbers every
+    line so the model can answer "what is line 2?".
 - **Light** — one HTML file, no framework, no build step, no polling. Idle CPU
   sits at zero.
 - **Local network** — optional: other devices on your network can use the same

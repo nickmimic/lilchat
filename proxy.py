@@ -30,6 +30,7 @@ Run standalone for development:  python3 proxy.py
 
 from __future__ import annotations
 
+import base64
 import copy
 import gzip
 import html
@@ -49,6 +50,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import attachments
 import searxng_manager
 import store
 
@@ -640,6 +642,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_models(parsed)
         if path == "/api/search-test":
             return self.api_search_test(parsed)
+        if path == "/api/ocr-progress":
+            return self.ocr_progress()
         if path == "/api/chats":
             return self.list_chats()
         if path.startswith("/api/chats/"):
@@ -683,6 +687,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.client_log()
         if parsed.path == "/api/searxng-start":
             return self.start_searxng()
+        if parsed.path == "/api/extract":
+            return self.api_extract()
         self._err(404, "not found")
 
     def do_PUT(self):
@@ -1244,6 +1250,93 @@ class Handler(BaseHTTPRequestHandler):
             print(line, flush=True)
         self._json(200, {"ok": True})
 
+    def api_extract(self):
+        """Read a document the browser picked (LAN clients have no native dialog).
+
+        Body: {"name": "report.pdf", "b64": "..."} -> gather()-shaped result.
+        With "ocr": true the pages are read with Vision (progress is pushed on
+        /api/ocr-progress). With "op": "pages" and "pages": [2, 5] those pages
+        come back as pictures for a vision model.
+        """
+        raw = self._json_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        if not isinstance(data, dict):
+            return self._err(400, "expected a JSON object")
+        name = os.path.basename(str(data.get("name") or ""))[:200]
+        b64 = data.get("b64")
+        if not name or not isinstance(b64, str) or not b64:
+            return self._err(400, "name and b64 are required")
+        if len(b64) > 28_000_000:
+            return self._err(413, "file too large")
+        try:
+            blob = base64.b64decode(b64, validate=False)
+        except Exception:
+            return self._err(400, "b64 is not base64")
+        if len(blob) > attachments.MAX_IMAGE_FILE_BYTES:
+            return self._err(413, "file too large")
+        ext = os.path.splitext(name)[1].lower()
+        try:
+            if data.get("op") == "pictures":
+                return self._json(200, attachments.read_docx_pictures(data=blob, name=name))
+            if data.get("op") == "pages":
+                pages = data.get("pages")
+                return self._json(200, attachments.read_pdf_pages(
+                    data=blob, name=name, pages=pages[:40] if isinstance(pages, list) else []))
+            if data.get("ocr") is True:
+                return self._json(200, attachments.read_ocr(data=blob, name=name))
+            if ext in attachments.DOC_EXTS and len(blob) > attachments.MAX_DOC_BYTES:
+                return self._json(200, {"files": [], "skipped": [{"name": name, "reason": "larger than 20 MB"}],
+                                        "pendingOcr": [], "chars": 0, "tokens": 0})
+            return self._json(200, attachments.read_named(name, data=blob))
+        except Exception as e:                  # never 500 on a bad document
+            return self._json(200, {"files": [], "skipped": [{"name": name, "reason": f"could not read it ({e})"}],
+                                    "pendingOcr": [], "chars": 0, "tokens": 0})
+
+    def ocr_progress(self):
+        """Server-sent progress of the scan being read (EventSource on the page).
+
+        Each state change is pushed; the page never polls. The stream ends
+        when the page closes it (it does when the scan returns) or after a
+        short quiet spell once a scan has finished.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        last = None
+        saw_active = False
+        idle_since = None
+        deadline = time.time() + 900
+        try:
+            while time.time() < deadline:
+                snap = attachments.ocr_snapshot()
+                payload = json.dumps({"done": snap["done"], "total": snap["total"],
+                                      "active": snap["active"], "name": snap["name"],
+                                      "error": snap["error"]})
+                if payload != last:
+                    self.wfile.write(f"data: {payload}\n\n".encode())
+                    self.wfile.flush()
+                    last = payload
+                if snap["active"]:
+                    saw_active = True
+                    idle_since = None
+                elif saw_active:
+                    idle_since = idle_since or time.time()
+                    if time.time() - idle_since > 1.5:
+                        break
+                if self._client_gone():
+                    break
+                attachments.wait_ocr_change(0.4)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
     def start_searxng(self):
         """Warm SearXNG up without waiting for a search.
 
@@ -1402,9 +1495,22 @@ def models_for(provider: str) -> dict:
         rows = data.get("data") if isinstance(data, dict) else None
         models = [m.get("id") for m in (rows or [])
                   if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        # Some servers say which models take pictures (LM Studio: type "vlm",
+        # vision: true, capabilities: [...]); most do not, and the page falls
+        # back to judging by the model's name.
+        sees: dict[str, bool] = {}
+        for m in rows or []:
+            if not isinstance(m, dict) or not isinstance(m.get("id"), str):
+                continue
+            caps = m.get("capabilities")
+            cap_list = [str(c).lower() for c in caps] if isinstance(caps, list) else []
+            if (m.get("vision") is True or str(m.get("type") or "").lower() in ("vlm", "vision")
+                    or any(c in ("vision", "image", "images", "image-input") for c in cap_list)):
+                sees[m["id"]] = True
         payload = {
             "provider": provider,
             "models": models,
+            "vision": sees,
             "error": "" if models else "The provider returned no models.",
         }
     _models_cache[cache_key] = (now, payload)

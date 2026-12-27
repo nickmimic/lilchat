@@ -199,9 +199,11 @@ body {
 #busy.show { display: flex; }
 #busy .busy-box {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 10px;
-  padding: 12px 18px;
+  min-width: 240px;
+  padding: 14px 18px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -235,6 +237,21 @@ body {
 }
 #boot .boot-text { max-width: 70ch; text-align: center; }
 
+#busy .busy-line { display: flex; align-items: center; gap: 10px; }
+/* During a scan: how many pages of how many are read (pushed, not polled). */
+#busy .busy-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+#busy .busy-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
 #busy .busy-spin {
   width: 12px;
   height: 12px;
@@ -441,6 +458,8 @@ body {
 
 /* typing */
 .typing .bubble { display: flex; align-items: center; gap: 4px; padding: 14px 16px; }
+.typing .bubble .typing-label { margin-left: 7px; font-size: 12px; color: var(--text-3); }
+.typing .bubble .typing-label[hidden] { display: none; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); animation: bounce 1.2s infinite; }
 .dot:nth-child(2) { animation-delay: 0.2s; }
 .dot:nth-child(3) { animation-delay: 0.4s; }
@@ -590,6 +609,8 @@ body {
   cursor: pointer;
 }
 .attach-menu button:hover { background: var(--surface2); }
+.attach-menu button[hidden] { display: none; }
+.attach-menu button { white-space: nowrap; }
 
 .attach-chips {
   display: flex;
@@ -602,17 +623,20 @@ body {
 .attach-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 280px;
+  flex-wrap: wrap;               /* a long name or many tags flow onto a second line */
+  gap: 2px 6px;
+  max-width: 100%;
   padding: 3px 3px 3px 9px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--surface);
   font-size: 11px;
   color: var(--text-2);
 }
-.attach-chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-chip .chip-tokens { color: var(--text-3); flex: none; }
+.attach-chip .chip-name { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+.attach-chip .chip-tokens { color: var(--text-3); flex: none; white-space: nowrap; }
+.attach-chip .chip-tokens, .attach-chip .chip-tag, .attach-chip .chip-lines,
+.attach-chip .chip-img, .attach-chip .chip-flag { white-space: nowrap; }
 .attach-chip .chip-lines { font-size: 10px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .attach-chip .chip-lines.on { color: var(--accent); background: var(--surface2); border-radius: 6px; }
 .attach-chip button {
@@ -638,6 +662,21 @@ body {
   text-transform: lowercase;
 }
 .chip-toggle { flex: none; }
+.attach-chip .chip-thumb {
+  width: 20px; height: 20px; border-radius: 5px; object-fit: cover; flex: none;
+  border: 1px solid var(--border); background: #fff;
+}
+.attach-chip .chip-img { font-size: 10px; letter-spacing: 0.02em; }
+.attach-chip .chip-img.on { color: var(--accent); background: var(--surface2); border-radius: 6px; }
+.chip-tag {
+  flex: none;
+  padding: 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+  text-transform: lowercase;
+}
+.chip-text img { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; }
 .chip-text {
   max-width: min(680px, 82%);
   max-height: 220px;
@@ -1501,10 +1540,11 @@ body {
     </div>
     <div id="attach-chips" class="attach-chips" hidden></div>
     <div class="input-row">
-      <button id="attach-btn" title="Attach text files…" aria-label="Attach text files">+</button>
+      <button id="attach-btn" title="Attach files or folders: text, PDF, Word, pictures…" aria-label="Attach files or folders">+</button>
       <div id="attach-menu" class="attach-menu" hidden>
-        <button type="button" data-attach="files">Files…</button>
-        <button type="button" data-attach="folder">Folder…</button>
+        <button type="button" id="attach-any" data-attach="any" hidden>Files or folders…</button>
+        <button type="button" id="attach-files" data-attach="files">Files…</button>
+        <button type="button" id="attach-folder" data-attach="folder">Folder…</button>
       </div>
       <textarea id="user-input" placeholder="Message…" rows="1" autofocus></textarea>
       <button id="send-btn" title="Send (Enter)">↑</button>
@@ -1514,7 +1554,7 @@ body {
       <span id="attach-note"></span>
     </div>
     <input type="file" id="attach-input" multiple hidden
-           accept=".md,.markdown,.txt,.text,.rst,.org,.py,.js,.mjs,.ts,.tsx,.jsx,.rb,.go,.rs,.java,.kt,.c,.h,.cc,.cpp,.hpp,.cs,.swift,.php,.lua,.r,.sh,.zsh,.sql,.css,.scss,.html,.htm,.xml,.json,.yaml,.yml,.toml,.ini,.cfg,.conf,.csv,.tsv,.log,.tex,.diff">
+           accept=".md,.markdown,.txt,.text,.rst,.org,.py,.js,.mjs,.ts,.tsx,.jsx,.rb,.go,.rs,.java,.kt,.c,.h,.cc,.cpp,.hpp,.cs,.swift,.php,.lua,.r,.sh,.zsh,.sql,.css,.scss,.html,.htm,.xml,.json,.yaml,.yml,.toml,.ini,.cfg,.conf,.csv,.tsv,.log,.tex,.diff,.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff">
     <input type="file" id="attach-dir" webkitdirectory directory multiple hidden>
   </div>
 </div>
@@ -1586,6 +1626,14 @@ body {
           <span>Tell the model today's date<span class="field-hint"> — one line added to the system text (search modes add it to the search context anyway)</span></span>
         </label>
         <div class="wordlimit-preview" id="e-telldate-preview" hidden></div>
+      </div>
+
+      <div class="field">
+        <label class="check-row">
+          <input type="checkbox" id="e-vision">
+          <span>This model can see images<span class="field-hint"> — attached pictures and document pictures are sent as image parts; only vision-language models (Qwen-VL, LLaVA, Gemma 3, GPT-4o…) accept that</span></span>
+        </label>
+        <div class="field-hint" id="e-vision-hint"></div>
       </div>
 
       <div class="field">
@@ -1877,6 +1925,61 @@ let busyDepth = 0;
 let busyKeyTrap = null;
 let busyWheelTrap = null;
 
+// A determinate bar under the busy text, for a scan with a known page count.
+// Values arrive as server-sent events from /api/ocr-progress (pushed on each
+// page; the page never polls). busyOff() always closes the stream.
+let busySource = null;
+
+function busyProgress(done, total, label) {
+  const track = $('busy-track');
+  const bar = $('busy-bar');
+  if (!track || !bar) return;
+  if (!total) { track.hidden = true; bar.style.width = '0%'; return; }
+  track.hidden = false;
+  bar.style.width = Math.max(4, Math.round(100 * done / total)) + '%';
+  if (label) $('busy-text').textContent = label;
+}
+
+function watchOcrProgress() {
+  if (busySource) return;
+  if (typeof EventSource === 'undefined') return;
+  try {
+    busySource = new EventSource('/api/ocr-progress');
+    busySource.onmessage = e => {
+      try {
+        const p = JSON.parse(e.data);
+        if (p && p.total) {
+          busyProgress(p.done, p.total,
+            `Please wait — reading scanned pages (${p.done} of ${p.total})`);
+        }
+      } catch { /* a partial frame is not worth a state */ }
+    };
+  } catch { busySource = null; }
+}
+
+function stopOcrProgress() {
+  if (busySource) {
+    try { busySource.close(); } catch { /* already closed */ }
+    busySource = null;
+  }
+  busyProgress(0, 0);
+}
+
+// The same overlay, with the progress bar: for a scan under 10 pages, or one
+// the user agreed to wait for. Nothing else in the window works until done.
+async function withBlocking(text, fn) {
+  if (busyDepth) return null;
+  busyDepth++;
+  busyOn(text);
+  watchOcrProgress();
+  try {
+    return await fn();
+  } finally {
+    busyDepth--;
+    if (!busyDepth) { stopOcrProgress(); busyOff(); }
+  }
+}
+
 function busyOn(text) {
   $('busy-text').textContent = text || 'Working…';
   $('busy').classList.add('show');
@@ -1898,6 +2001,7 @@ function busyOn(text) {
 }
 
 function busyOff() {
+  stopOcrProgress();
   $('busy').classList.remove('show');
   if (busyKeyTrap) {
     window.removeEventListener('keydown', busyKeyTrap, true);
@@ -2019,6 +2123,11 @@ let panelCollapsed = false;
 let pendingKeys = { claude: null, openai: null };   // null=unchanged, ''=clear, text=new
 let editorDraft = null;
 let editorIsNew = false;
+let visionTouched = false;       // the user set the image checkbox by hand
+
+// The same names the server defaults from (store.looks_like_vision_model).
+const VISION_MODEL_RE = /(?:^|[-_/.:])(?:vl|vision|llava|moondream|internvl|minicpm-v|glm-4v|kimi-vl|llama-?3?\.?2?-?vision)(?:$|[-_/.:\d])|gemma-?3|pixtral|phi-4-multimodal|granite.*vision|qwen.*vl|llama.*vision|mistral-small.*3\.[12]|gpt-4o|gpt-4\.1|gpt-4-turbo|chatgpt-4o|claude/i;
+const looksLikeVisionModel = id => !!id && VISION_MODEL_RE.test(String(id));
 let editorIcon = 'svg:chat';
 let modelRequest = 0;
 let dialogCancel = null;
@@ -2187,6 +2296,8 @@ function updateHeader() {
 // while the mode still had none saved.
 let modelOffer = null;         // {modeId, models, error} for the banner
 let modelCheckBusy = false;
+// Model ids the server itself said can see images (most servers don't say).
+let modelVision = {};
 
 async function checkModelChoice() {
   if (modelCheckBusy) return;
@@ -2207,8 +2318,9 @@ async function checkModelChoice() {
     modelCheckBusy = false;
   }
   const models = data.models || [];
+  modelVision = data.vision || {};
   if (models.length === 1) {
-    const ok = await persistModels(empty.map(m => m.id), models[0]);
+    const ok = await persistModels(empty.map(m => m.id), models[0], modelVision[models[0]]);
     clientLog('model-check', `1 model detected (${models[0]}) → saved to ${empty.length} mode(s)`
       + (ok ? '' : ' — save failed'));
     return;
@@ -2261,9 +2373,12 @@ function paintModelBanner(mode) {
   }
 }
 
-async function persistModels(ids, model) {
+async function persistModels(ids, model, vision) {
   const want = new Set(ids);
-  const list = modes.map(m => (want.has(m.id) && !m.model ? { ...m, model } : m));
+  // Saving a model into an empty mode also sets whether it can see images:
+  // the server's word if it gave one, else what the model's name suggests.
+  const sees = typeof vision === 'boolean' ? vision : looksLikeVisionModel(model);
+  const list = modes.map(m => (want.has(m.id) && !m.model ? { ...m, model, vision: sees } : m));
   try {
     modes = (await apiWrite('/api/modes', 'PUT', { modes: list })).modes;
   } catch (e) {
@@ -3107,14 +3222,37 @@ function appendSearchNote(query, results, meta = {}, container = null) {
   if (!container) scrollBottom();
 }
 
-function showTyping() {
+// The bouncing dots in the chat. They appear the moment Send is pressed and
+// stay through search and page reading, with the current step beside them
+// ("Searching…", "Reading bbc.com…") — mirrored from the composer status.
+// An existing row is moved to the bottom, so a search note added meanwhile
+// sits above it.
+function showTyping(label) {
   removeEmpty();
-  const row = document.createElement('div');
-  row.className = 'msg-row assistant typing';
-  row.id = 'typing-ind';
-  row.innerHTML = '<div class="bubble"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>';
+  let row = $('typing-ind');
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'msg-row assistant typing';
+    row.id = 'typing-ind';
+    row.innerHTML = '<div class="bubble"><div class="dot"></div><div class="dot"></div>'
+      + '<div class="dot"></div><span class="typing-label" hidden></span></div>';
+  }
   $('messages').appendChild(row);
+  const el = row.querySelector('.typing-label');
+  if (el) {
+    el.textContent = label || '';
+    el.hidden = !label;
+  }
   scrollBottom();
+}
+
+function setTypingLabel(text) {
+  const row = $('typing-ind');
+  if (!row) return;
+  const el = row.querySelector('.typing-label');
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
 }
 
 function hideTyping() {
@@ -3617,6 +3755,7 @@ function setSearchStatus(text, kind, sticky) {
   if (!text) { el.textContent = ''; el.className = ''; return; }
   el.textContent = text;
   el.className = kind || '';
+  if (kind === 'busy') setTypingLabel(text);   // the same words in the chat, too
   if (!sticky) {
     statusTimer = setTimeout(() => {
       el.textContent = '';
@@ -3809,20 +3948,37 @@ async function streamSSE(resp, onChunk, extract) {
 const ATTACH_MAX_BYTES = 200_000;
 const ATTACH_MAX_FILES = 20;
 const ATTACH_MAX_CHARS = 30_000;
+const ATTACH_MAX_IMAGES = 8;
+const ATTACH_MAX_IMAGE_CHARS = 12_000_000;
+const OCR_ASK_PAGES = 10;          // more pages than this: say how long, then ask
+const SECS_PER_PAGE = 1.1;         // measured: ~1 s per A4 page with Vision
 const ATTACH_EXTS = new Set((
   'md markdown txt text rst org py js mjs cjs ts tsx jsx rb go rs java kt c h cc cpp ' +
   'hpp cs swift m php pl lua r jl sh bash zsh fish sql css scss sass less html htm xml ' +
   'json jsonc yaml yml toml ini cfg conf csv tsv log env tex bib diff patch graphql ' +
   'proto vue svelte'
 ).split(' ').map(e => '.' + e));
+const ATTACH_DOCS = new Set(['.pdf', '.doc', '.docx']);
+const ATTACH_IMAGES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff']);
 const ATTACH_BINARY = new Set((
-  'pdf doc docx xls xlsx ppt pptx rtf pages numbers key odt zip gz tar bz2 xz 7z ' +
-  'png jpg jpeg gif webp heic tif tiff bmp ico icns mp3 wav flac m4a aac ogg mp4 mov ' +
+  'xls xlsx ppt pptx rtf pages numbers key odt heic zip gz tar bz2 xz 7z ' +
+  'ico icns mp3 wav flac m4a aac ogg mp4 mov ' +
   'mkv avi webm dmg pkg exe bin so dylib o a class jar pyc db sqlite woff woff2 ttf otf ' +
   'sketch fig psd ai'
 ).split(' ').map(e => '.' + e));
 
-let pendingAttachments = [];       // [{name, text, chars, tokens}]
+// A pending attachment is text ({name, text, chars, tokens, lineNumbers?}), a
+// picture ({name, image: 'data:image/…', mime, width, height, tokens}), or a
+// PDF ({name, text, kind:'pdf', meta:{pages, tables, images, imagePages}}).
+// The native bridge when there is one (inside the app). A test can stand in
+// with window.__lilNativeApi without touching pywebview's own window.pywebview.
+function nativeApi() {
+  return window.__lilNativeApi
+    || (window.pywebview && window.pywebview.api && typeof window.pywebview.api === 'object'
+        ? window.pywebview.api : null);
+}
+
+let pendingAttachments = [];
 
 const attachExt = name => {
   const base = String(name).toLowerCase().split('/').pop();
@@ -3837,7 +3993,17 @@ function attachSkipReason(name, size, relPath = '') {
   if (parts.some(p => ['node_modules', '.git', '__pycache__', '.venv', 'dist', 'build'].includes(p)))
     return 'inside a build or dependency folder';
   const ext = attachExt(name);
-  if (ATTACH_BINARY.has(ext)) return `${ext} files are not text (no PDF or Office support yet)`;
+  if (ATTACH_DOCS.has(ext)) {
+    if (!size) return 'empty file';
+    if (size > 20_000_000) return 'larger than 20 MB';
+    return null;
+  }
+  if (ATTACH_IMAGES.has(ext)) {
+    if (!size) return 'empty file';
+    if (size > 25_000_000) return 'larger than 25 MB';
+    return null;
+  }
+  if (ATTACH_BINARY.has(ext)) return `${ext} files are not supported yet`;
   if (!ATTACH_EXTS.has(ext)) return 'not a text file';
   if (size > ATTACH_MAX_BYTES) return `larger than ${ATTACH_MAX_BYTES / 1000} KB`;
   if (!size) return 'empty file';
@@ -3846,22 +4012,42 @@ function attachSkipReason(name, size, relPath = '') {
 
 function attachWith(items, skipped) {
   let added = 0;
-  let total = pendingAttachments.reduce((n, a) => n + a.chars, 0);
+  let total = pendingAttachments.reduce((n, a) => n + (a.image ? 0 : (a.chars || 0)), 0);
+  let imgCount = pendingAttachments.filter(a => a.image).length;
+  let imgChars = pendingAttachments.reduce((n, a) => n + (a.image ? a.image.length : 0), 0);
 
   for (const item of items) {
-    if (pendingAttachments.length >= ATTACH_MAX_FILES) {
-      skipped.push({ name: item.name, reason: `only ${ATTACH_MAX_FILES} files at a time` });
-      continue;
-    }
     if (pendingAttachments.some(a => a.name === item.name)) {
       skipped.push({ name: item.name, reason: 'already attached' });
       continue;
     }
-    if (total + item.chars > ATTACH_MAX_CHARS) {
+    if (item.image) {
+      if (imgCount >= ATTACH_MAX_IMAGES) {
+        skipped.push({ name: item.name, reason: `only ${ATTACH_MAX_IMAGES} images at a time` });
+        continue;
+      }
+      if (imgChars + item.image.length > ATTACH_MAX_IMAGE_CHARS) {
+        skipped.push({ name: item.name, reason: 'over the image size limit for one message' });
+        continue;
+      }
+      if (pendingAttachments.length >= ATTACH_MAX_FILES) {
+        skipped.push({ name: item.name, reason: `only ${ATTACH_MAX_FILES} files at a time` });
+        continue;
+      }
+      imgCount++; imgChars += item.image.length;
+      pendingAttachments.push(item);
+      added++;
+      continue;
+    }
+    if (pendingAttachments.length >= ATTACH_MAX_FILES) {
+      skipped.push({ name: item.name, reason: `only ${ATTACH_MAX_FILES} files at a time` });
+      continue;
+    }
+    if (total + (item.chars || 0) > ATTACH_MAX_CHARS) {
       skipped.push({ name: item.name, reason: `over the ${ATTACH_MAX_CHARS.toLocaleString()} character limit` });
       continue;
     }
-    total += item.chars;
+    total += item.chars || 0;
     pendingAttachments.push(item);
     added++;
   }
@@ -3873,8 +4059,13 @@ function attachWith(items, skipped) {
     const first = skipped.slice(0, 3).map(s => `${s.name} (${s.reason})`).join(', ');
     bits.push(`${skipped.length} skipped: ${first}${skipped.length > 3 ? '…' : ''}`);
   }
+  const mode = activeMode();
+  if (pendingAttachments.some(a => a.image) && (!mode || !mode.vision)) {
+    bits.push('Pictures go only to a mode with “This model can see images” ticked');
+  }
   $('attach-note').textContent = bits.join(' · ');
   $('attach-note').title = skipped.map(s => `${s.name}: ${s.reason}`).join('\n');
+  if (mode && mode.vision) autoDocPictures();
 }
 
 // "1: line", "2: line": how the model gets to talk about line numbers.
@@ -3888,6 +4079,7 @@ function pendingChars(file) {
 }
 
 function pendingTokens(file) {
+  if (file.image) return file.tokens || 0;
   return Math.max(1, Math.round(pendingChars(file) / 4));
 }
 
@@ -3898,40 +4090,172 @@ function renderAttachChips() {
   pendingAttachments.forEach((file, i) => {
     const chip = document.createElement('span');
     chip.className = 'attach-chip';
-    chip.title = `${file.name} — ${pendingChars(file).toLocaleString()} characters`
-               + (file.lineNumbers ? ', every line numbered' : '');
+    if (file.image) {
+      chip.title = `${file.name} — a picture, ~${file.tokens || 0} tokens`;
+    } else {
+      chip.title = `${file.name} — ${pendingChars(file).toLocaleString()} characters`
+                 + (file.lineNumbers ? ', every line numbered' : '');
+    }
+    if (file.image) {
+      const thumb = document.createElement('img');
+      thumb.className = 'chip-thumb';
+      thumb.src = file.image;
+      thumb.alt = '';
+      chip.appendChild(thumb);
+    }
     const name = document.createElement('span');
     name.className = 'chip-name';
     name.textContent = file.name;
     const tokens = document.createElement('span');
     tokens.className = 'chip-tokens';
     tokens.textContent = `~${pendingTokens(file)} tokens`;
-    const lines = document.createElement('button');
-    lines.type = 'button';
-    lines.className = 'chip-lines' + (file.lineNumbers ? ' on' : '');
-    lines.textContent = '1:';
-    lines.title = file.lineNumbers
-      ? 'Line numbers are on — click to send the text as it is'
-      : 'Number every line ("1: ", "2: "…) so the model can answer “what is line 2?”';
-    lines.setAttribute('aria-pressed', file.lineNumbers ? 'true' : 'false');
-    lines.addEventListener('click', e => {
-      e.stopPropagation();
-      file.lineNumbers = !file.lineNumbers;
-      renderAttachChips();
-    });
+    chip.append(name, tokens);
+    if (!file.image) {
+      if (file.kind) {
+        const kind = document.createElement('span');
+        kind.className = 'chip-tag';
+        kind.textContent = file.meta && file.meta.ocr ? `${file.kind} · ocr` : file.kind;
+        kind.title = file.meta && file.meta.ocr
+          ? 'Read with OCR — the PDF had no text layer' : 'Read from this document';
+        chip.appendChild(kind);
+      }
+      const lines = document.createElement('button');
+      lines.type = 'button';
+      lines.className = 'chip-lines' + (file.lineNumbers ? ' on' : '');
+      lines.textContent = '1:';
+      lines.title = file.lineNumbers
+        ? 'Line numbers are on — click to send the text as it is'
+        : 'Number every line ("1: ", "2: "…) so the model can answer “what is line 2?”';
+      lines.setAttribute('aria-pressed', file.lineNumbers ? 'true' : 'false');
+      lines.addEventListener('click', e => {
+        e.stopPropagation();
+        file.lineNumbers = !file.lineNumbers;
+        renderAttachChips();
+      });
+      chip.appendChild(lines);
+      // A PDF with pictures, or a Word file with pictures: offer them as
+      // pictures too, but only when the mode's model can see them. With
+      // vision on they are added on attach; this button takes them out or
+      // brings them back.
+      const mode = activeMode();
+      if (hasDocPictures(file) && mode && mode.vision) {
+        const pages = (file.meta && file.meta.imagePages) || [];
+        const img = document.createElement('button');
+        img.type = 'button';
+        img.className = 'chip-img' + (file.pagesAdded ? ' on' : '');
+        img.textContent = 'img';
+        img.title = file.pagesAdded
+          ? 'Pictures are included — click to take them out'
+          : (file.kind === 'pdf'
+              ? `Send page picture${pages.length === 1 ? '' : 's'} ${pages.join(', ')} to the vision model`
+              : 'Send this file’s pictures to the vision model');
+        img.setAttribute('aria-pressed', file.pagesAdded ? 'true' : 'false');
+        img.addEventListener('click', e => {
+          e.stopPropagation();
+          toggleDocPictures(file);
+        });
+        chip.appendChild(img);
+      }
+    }
     const del = document.createElement('button');
     del.type = 'button';
     del.title = 'Remove attachment';
     del.textContent = '✕';
     del.addEventListener('click', () => {
+      const gone = pendingAttachments[i];
       pendingAttachments.splice(i, 1);
+      if (gone && gone.name) {
+        pendingAttachments = pendingAttachments.filter(
+          a => !(a.fromDoc === gone.name && a.image));
+      }
       renderAttachChips();
       $('attach-note').textContent = '';
     });
-    chip.append(name, tokens, lines, del);
+    chip.appendChild(del);
     box.appendChild(chip);
   });
   renderContextMeter();
+}
+
+// A document's pictures as attachments of their own: a PDF's picture pages
+// ("report — page 3") or a Word file's pictures ("report — picture 1").
+// Native: the app reads them; browser: the bytes are posted to /api/extract.
+function hasDocPictures(file) {
+  if (!file || file.image || !file.meta) return false;
+  if (file.kind === 'pdf') return (file.meta.imagePages || []).length > 0;
+  if (file.kind === 'docx') return (file.meta.images || 0) > 0;
+  return false;
+}
+
+async function readDocPictures(file) {
+  const api = nativeApi();
+  try {
+    if (file.kind === 'pdf') {
+      const pages = (file.meta && file.meta.imagePages) || [];
+      if (api && api.pdf_pages && file.path) return await api.pdf_pages(file.path, file.name, pages);
+      if (file._b64) return await apiWrite('/api/extract', 'POST', { op: 'pages', name: file.name, b64: file._b64, pages });
+    } else if (file.kind === 'docx') {
+      if (api && api.docx_pictures && file.path) return await api.docx_pictures(file.path, file.name);
+      if (file._b64) return await apiWrite('/api/extract', 'POST', { op: 'pictures', name: file.name, b64: file._b64 });
+    }
+  } catch (e) {
+    return { images: [], error: String(e.message || e) };
+  }
+  return { images: [], error: 'no way to read pictures here' };
+}
+
+async function addDocPictures(file, quiet = false) {
+  if (file.pagesAdded) return;
+  const out = quiet ? await readDocPictures(file)
+    : await withBusy('Reading the pictures…', () => readDocPictures(file));
+  if (!out) return;
+  if (out.error || !(out.images || []).length) {
+    if (!quiet) $('attach-note').textContent = out.error
+      ? `Could not read the pictures (${out.error})`
+      : `No pictures could be read from ${file.name}`;
+    return;
+  }
+  let room = ATTACH_MAX_IMAGES - pendingAttachments.filter(a => a.image).length;
+  const left = Math.max(0, out.images.length - room);
+  let added = 0;
+  for (const im of out.images) {
+    if (room <= 0) break;
+    pendingAttachments.push({
+      name: im.name, image: im.image, mime: im.mime, width: im.width,
+      height: im.height, tokens: im.tokens, fromDoc: file.name,
+    });
+    room--; added++;
+  }
+  if (added) file.pagesAdded = true;
+  renderAttachChips();
+  if (quiet && added) {
+    const msg = `${added} picture${added === 1 ? '' : 's'} from ${file.name} go along`
+      + (left ? ` (${left} left out: ${ATTACH_MAX_IMAGES} images at a time)` : '');
+    const note = $('attach-note').textContent;
+    $('attach-note').textContent = note ? `${note} · ${msg}` : msg;
+  }
+}
+
+async function toggleDocPictures(file) {
+  if (file.pagesAdded) {
+    pendingAttachments = pendingAttachments.filter(a => !(a.fromDoc === file.name && a.image));
+    file.pagesAdded = false;
+    renderAttachChips();
+    return;
+  }
+  await addDocPictures(file);
+}
+
+// With a vision mode, a PDF's picture pages and a Word file's pictures go
+// along as soon as the document does; no click needed.
+async function autoDocPictures() {
+  const mode = activeMode();
+  if (!mode || !mode.vision) return;
+  for (const file of pendingAttachments.slice()) {
+    if (!pendingAttachments.includes(file) || file.pagesAdded) continue;
+    if (!hasDocPictures(file)) continue;
+    await addDocPictures(file, true);
+  }
 }
 
 // A plain browser (or a LAN client) has no native dialog: use the page's own
@@ -3949,36 +4273,151 @@ function filesFromInput(fileList, withPaths) {
   return { items, skipped };
 }
 
+// Bytes of a browser-picked file as base64, for /api/extract.
+function fileToB64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error('could not be read'));
+    r.onload = () => {
+      const s = String(r.result || '');
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.readAsDataURL(file);
+  });
+}
+
+// A browser-picked picture, shrunk with a canvas to 1280 px and sent as JPEG —
+// the same size the native side produces.
+function imageFileToItem(file, name) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+        const scale = Math.min(1, 1280 / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const image = canvas.toDataURL('image/jpeg', 0.85);
+        resolve({
+          name, image, mime: 'image/jpeg', width: canvas.width, height: canvas.height,
+          chars: 0, tokens: Math.max(1, Math.round(canvas.width * canvas.height / 784)),
+        });
+      } catch {
+        resolve(null);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
 async function readFallback(input, withPaths) {
   const chosen = [...(input.files || [])];
   input.value = '';
   if (!chosen.length) return;
   const { items, skipped } = filesFromInput(chosen, withPaths);
   const read = [];
+  const pending = [];
   for (const { file, name } of items) {
+    const ext = attachExt(name);
     try {
-      const text = (await file.text()).replace(/\r\n/g, '\n');
-      read.push({ name, text, chars: text.length, tokens: Math.max(1, Math.round(text.length / 4)) });
+      if (ATTACH_DOCS.has(ext)) {
+        const b64 = await fileToB64(file);
+        const out = await apiWrite('/api/extract', 'POST', { name, b64 });
+        for (const item of out.files || []) { item._b64 = b64; read.push(item); }
+        for (const s of out.skipped || []) skipped.push(s);
+        for (const p of out.pendingOcr || []) { p._b64 = b64; pending.push(p); }
+      } else if (ATTACH_IMAGES.has(ext)) {
+        const item = await imageFileToItem(file, name);
+        if (item) read.push(item);
+        else skipped.push({ name, reason: 'could not be read as an image' });
+      } else {
+        const text = (await file.text()).replace(/\r\n/g, '\n');
+        read.push({ name, text, chars: text.length, tokens: Math.max(1, Math.round(text.length / 4)) });
+      }
     } catch (e) {
-      skipped.push({ name, reason: 'could not be read' });
+      skipped.push({ name, reason: String((e && e.message) || 'could not be read') });
     }
   }
   attachWith(read, skipped);
+  if (pending.length) await readPendingOcr(pending);
+}
+
+// A PDF with no text layer: under 10 pages it is read straight away behind
+// the blocking overlay; more than that, first say how long and ask.
+async function readPendingOcr(pending) {
+  for (const p of pending) {
+    const pages = Number(p.pages) || 0;
+    if (!pages) continue;
+    if (pages > OCR_ASK_PAGES) {
+      const secs = Math.max(1, Math.round(pages * SECS_PER_PAGE));
+      const res = await askDialog({
+        title: 'This PDF is a scan',
+        bodyHTML: `<p>${escHtml(p.name)} has ${pages} pages with no text layer — it looks like a scan.</p>
+          <p class="field-hint">Reading it with OCR will take about ${secs} seconds and is done on this Mac.</p>`,
+        actions: [
+          { label: 'Cancel', value: null },
+          { label: 'Import with OCR', value: 'ocr', primary: true },
+        ],
+      });
+      if (!res || res.action !== 'ocr') continue;
+    }
+    const label = `Please wait — reading ${pages} scanned page${pages === 1 ? '' : 's'}…`;
+    const out = await withBlocking(label, async () => {
+      const api = nativeApi();
+      try {
+        if (api && api.ocr_pdf && p.path) return await api.ocr_pdf(p.path, p.name);
+        if (p._b64) return await apiWrite('/api/extract', 'POST', { name: p.name, b64: p._b64, ocr: true });
+      } catch (e) {
+        return { files: [], skipped: [{ name: p.name, reason: String(e.message || e) }] };
+      }
+      return { files: [], skipped: [{ name: p.name, reason: 'no way to read the scan here' }] };
+    });
+    if (out) attachWith(out.files || [], out.skipped || []);
+  }
+}
+
+// Native: one macOS panel for files and folders together (the + menu shows a
+// single "Files or folders…"). A folder comes back as a list to tick through.
+async function attachAny() {
+  const api = nativeApi();
+  if (!api || !api.pick_any) { $('attach-input').click(); return; }
+  let out;
+  try {
+    out = await api.pick_any();
+  } catch (e) {
+    $('attach-note').textContent = `Could not open the file picker (${e.message || e})`;
+    return;
+  }
+  if (!out || out.cancelled) return;
+  attachWith(out.files || [], out.skipped || []);
+  if ((out.pendingOcr || []).length) await readPendingOcr(out.pendingOcr);
+  if (out.folder) reviewFolder(out.folder);
 }
 
 async function attachFiles() {
-  const api = window.pywebview && window.pywebview.api;
+  const api = nativeApi();
   if (api && api.pick_files) {
     const out = await api.pick_files();
     if (!out || out.cancelled) return;
     attachWith(out.files || [], out.skipped || []);
+    if ((out.pendingOcr || []).length) await readPendingOcr(out.pendingOcr);
   } else {
     $('attach-input').click();
   }
 }
 
 async function attachFolder() {
-  const api = window.pywebview && window.pywebview.api;
+  const api = nativeApi();
   if (api && api.pick_folder) {
     const out = await api.pick_folder();
     if (!out || out.cancelled) return;
@@ -4052,9 +4491,9 @@ function renderAttachmentChips(row, list, owner = null) {
   chips.forEach(c => box.appendChild(c));
 
   if (owner) {
-    // Clicking a chip shows the text that went with that turn; the ✕ takes the
-    // file out of FUTURE requests only — the chat keeps the text either way.
-    const viewer = document.createElement('pre');
+    // Clicking a chip shows the text (or the picture) that went with that
+    // turn; the ✕ takes it out of FUTURE requests only.
+    const viewer = document.createElement('div');
     viewer.className = 'chip-text';
     viewer.hidden = true;
     box.addEventListener('click', e => {
@@ -4062,12 +4501,22 @@ function renderAttachmentChips(row, list, owner = null) {
       const chip = e.target.closest('.attach-chip');
       if (!chip) return;
       const f = list[chip.dataset.i];
-      if (!f || typeof f.text !== 'string') return;
+      if (!f || (typeof f.text !== 'string' && !f.image)) return;
       const open = box.querySelector('.attach-chip.open');
       if (open === chip) { chip.classList.remove('open'); viewer.hidden = true; return; }
       if (open) open.classList.remove('open');
       chip.classList.add('open');
-      viewer.textContent = f.text;
+      viewer.innerHTML = '';
+      if (f.image) {
+        const im = document.createElement('img');
+        im.src = f.image;
+        im.alt = f.name || 'attached picture';
+        viewer.appendChild(im);
+        viewer.classList.add('image');
+      } else {
+        viewer.textContent = f.text;
+        viewer.classList.remove('image');
+      }
       viewer.hidden = false;
     });
     row.appendChild(box);
@@ -4081,12 +4530,21 @@ function makeFileChip(f, owner) {
   const i = filesOf(owner).indexOf(f);
   const chip = document.createElement('span');
   chip.className = 'attach-chip' + (f.removed ? ' off' : '');
-  if (owner && typeof f.text === 'string') chip.classList.add('viewable');
+  const viewable = typeof f.text === 'string' || !!f.image;
+  if (owner && viewable) chip.classList.add('viewable');
   if (i >= 0) chip.dataset.i = String(i);
-  chip.title = owner && typeof f.text === 'string'
-    ? `${f.name} — ~${f.tokens} tokens. Click to see the text that was sent.`
+  chip.title = owner && viewable
+    ? (f.image ? `${f.name} — a picture, ~${f.tokens} tokens. Click to see it.`
+               : `${f.name} — ~${f.tokens} tokens. Click to see the text that was sent.`)
     : `${f.name} — ~${f.tokens} tokens`;
 
+  if (f.image) {
+    const thumb = document.createElement('img');
+    thumb.className = 'chip-thumb';
+    thumb.src = f.image;
+    thumb.alt = '';
+    chip.appendChild(thumb);
+  }
   const name = document.createElement('span');
   name.className = 'chip-name';
   name.textContent = f.name;
@@ -4095,22 +4553,37 @@ function makeFileChip(f, owner) {
   tokens.textContent = `~${f.tokens}`;
   chip.append(name, tokens);
 
-  if (f.lineNumbers) {
-    const ln = document.createElement('span');
-    ln.className = 'chip-flag';
-    ln.textContent = 'lines';
-    ln.title = 'Sent with line numbers ("1: ", "2: "…)';
-    chip.appendChild(ln);
+  // How the text was read, in short neutral tags (the title says the rest).
+  const tags = [];
+  const m = f.meta || {};
+  const picsSent = !f.image && owner
+    && filesOf(owner).some(x => x && x.image && x.fromDoc === f.name);
+  if (f.image) tags.push(['img', 'A picture sent to the model']);
+  if (f.kind === 'pdf') tags.push(['pdf', 'Read from the PDF']);
+  else if (f.kind === 'docx') tags.push(['docx', 'Read from the Word document']);
+  else if (f.kind === 'doc') tags.push(['doc', 'Old .doc format converted to plain text']);
+  if (m.ocr) tags.push(['ocr', 'Read with OCR — the PDF had no text layer']);
+  if (m.tables) tags.push([m.tables === 1 ? '1 table' : `${m.tables} tables`, 'Tables were converted to Markdown']);
+  if (m.images && picsSent) tags.push(['img sent', 'The document’s pictures were sent to the model as images']);
+  else if (m.images) tags.push([`${m.images} img not shown`, `${m.images} picture${m.images === 1 ? ' was' : 's were'} left out of the text`]);
+  if (m.truncated) tags.push(['cut', 'Stopped at the 30,000-character limit']);
+  if (f.lineNumbers) tags.push(['lines', 'Sent with line numbers ("1: ", "2: "…)']);
+  for (const [text, title] of tags) {
+    const tag = document.createElement('span');
+    tag.className = 'chip-tag';
+    tag.textContent = text;
+    tag.title = title;
+    chip.appendChild(tag);
   }
 
   if (f.removed) {
     const flag = document.createElement('span');
-    flag.className = 'chip-flag';
+    flag.className = 'chip-flag off-flag';
     flag.textContent = 'removed';
     chip.appendChild(flag);
   }
 
-  if (owner && typeof f.text === 'string') {
+  if (owner && viewable) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chip-toggle';
@@ -4126,10 +4599,10 @@ function makeFileChip(f, owner) {
       btn.title = f.removed
         ? 'Put this file back into future requests'
         : 'Remove this file from future requests (the chat keeps the text)';
-      const flag = chip.querySelector('.chip-flag');
+      const flag = chip.querySelector('.chip-flag.off-flag');
       if (f.removed && !flag) {
         const tag = document.createElement('span');
-        tag.className = 'chip-flag';
+        tag.className = 'chip-flag off-flag';
         tag.textContent = 'removed';
         chip.appendChild(tag);
       } else if (!f.removed && flag) {
@@ -4209,6 +4682,53 @@ function applyReplyMeta(msg, result, mode) {
   }
 }
 
+// ── Pictures in requests ──────────────────────────────────────────────────
+// Only a mode whose model can see images gets image parts. A message with no
+// pictures keeps its plain string content, byte for byte as before.
+function imageFilesOf(m) {
+  return filesOf(m).filter(f => f && !f.removed && typeof f.image === 'string'
+    && f.image.startsWith('data:image/'));
+}
+
+// OpenAI-compatible shape: [{type:'text', text}, {type:'image_url', image_url:{url}}]
+function messageContent(m, text, vision) {
+  const imgs = vision ? imageFilesOf(m) : [];
+  if (!imgs.length) return text;
+  const parts = [];
+  if (text) parts.push({ type: 'text', text });
+  for (const f of imgs) parts.push({ type: 'image_url', image_url: { url: f.image } });
+  return parts;
+}
+
+const asParts = c => typeof c === 'string'
+  ? (c ? [{ type: 'text', text: c }] : [])
+  : (Array.isArray(c) ? c.slice() : []);
+
+// Consecutive same-role messages merge into one; with pictures in either,
+// the merged content is a parts array.
+function mergeContent(a, b) {
+  if (typeof a === 'string' && typeof b === 'string') return `${a}\n\n${b}`;
+  return asParts(a).concat(asParts(b));
+}
+
+// Claude wants image blocks as {type:'image', source:{type:'base64', …}}.
+function toClaudeMessages(msgs) {
+  return msgs.map(m => {
+    if (!Array.isArray(m.content)) return m;
+    return {
+      role: m.role,
+      content: m.content.map(part => {
+        if (part.type !== 'image_url') return part;
+        const url = String((part.image_url && part.image_url.url) || '');
+        const mime = (/^data:([^;]+)/.exec(url) || [])[1] || 'image/jpeg';
+        const comma = url.indexOf(',');
+        return { type: 'image', source: { type: 'base64', media_type: mime,
+                                          data: comma >= 0 ? url.slice(comma + 1) : '' } };
+      }),
+    };
+  });
+}
+
 async function send(textOverride) {
   if (isStreaming) return;
   const mySend = ++sendSeq;
@@ -4229,6 +4749,9 @@ async function send(textOverride) {
     return appendStatus('Add your OpenAI API key in Settings.', true);
   if (mode.provider === 'lan' && !settings.llmBaseUrl)
     return appendStatus('Add your LLM server URL in Settings.', true);
+  if (pendingAttachments.some(f => f.image) && !mode.vision) {
+    return appendStatus(`This mode is not set to see images. If ${mode.model} can see pictures, tick “This model can see images” in the mode editor; otherwise attach text only.`, true);
+  }
 
   if (!forced) {
     input.value = '';
@@ -4263,14 +4786,33 @@ async function send(textOverride) {
   // the text lets the next request in this chat include it again. Capped per
   // file so one message cannot bloat the chat file.
   const savedFiles = sentFiles.map(f => {
+    if (f.image) {
+      return {
+        name: f.name, image: f.image, mime: f.mime || 'image/jpeg',
+        width: f.width || 0, height: f.height || 0, tokens: f.tokens || 1000,
+        ...(f.fromDoc ? { fromDoc: f.fromDoc } : {}),
+      };
+    }
     const base = String(f.text || '').slice(0, MAX_FILE_TEXT);
-    const body = f.lineNumbers ? applyLineNumbers(base) : base;
+    let body = f.lineNumbers ? applyLineNumbers(base) : base;
+    // When the document's pictures ride along, say so in the text too: the
+    // extraction's own note says the pictures were left out of the text.
+    const pics = f.pagesAdded
+      ? sentFiles.filter(x => x.image && x.fromDoc === f.name).length : 0;
+    if (pics) {
+      const one = pics === 1;
+      body += f.kind === 'pdf'
+        ? `\n\n[${one ? 'The page picture' : pics + ' page pictures'} of this PDF ${one ? 'is' : 'are'} attached to this message as ${one ? 'an image' : 'images'}.]`
+        : `\n\n[${one ? 'The picture' : pics + ' pictures'} from this Word file ${one ? 'is' : 'are'} attached to this message as ${one ? 'an image' : 'images'}.]`;
+    }
     return {
       name: f.name,
       text: body,
       chars: body.length,
       tokens: Math.max(1, Math.round(body.length / 4)),
       ...(f.lineNumbers ? { lineNumbers: true } : {}),
+      ...(f.kind ? { kind: f.kind } : {}),
+      ...(f.meta ? { meta: f.meta } : {}),
     };
   });
   const userMsg = {
@@ -4281,6 +4823,9 @@ async function send(textOverride) {
   chat.messages.push(userMsg);
   appendBubble('user', text, [], null, userMsg);
   await persistChat(chat).catch(e => console.warn('could not save chat:', e));
+  // Activity straight away: search and page reading can take seconds before
+  // the first token, and an empty chat area looks stalled.
+  showTyping();
 
   let sources = [];
   let apiContent = text + filesBlock(userMsg);
@@ -4320,15 +4865,15 @@ async function send(textOverride) {
   const apiMsgs = chat.messages
     .slice(0, -1)
     .filter(m => !m.local)
-    .map(m => ({ role: m.role, content: String(m.content || '') + filesBlock(m) }));
-  apiMsgs.push({ role: 'user', content: apiContent });   // always ends on the user
+    .map(m => ({ role: m.role, content: messageContent(m, String(m.content || '') + filesBlock(m), !!mode.vision) }));
+  apiMsgs.push({ role: 'user', content: messageContent(userMsg, apiContent, !!mode.vision) });
 
   // Roles must alternate. A stop before the first token leaves no assistant
   // turn at all, so merge any run of same-role messages instead of sending
   // two user turns back to back.
   for (let i = apiMsgs.length - 1; i > 0; i--) {
     if (apiMsgs[i].role === apiMsgs[i - 1].role) {
-      apiMsgs[i - 1].content = `${apiMsgs[i - 1].content}\n\n${apiMsgs[i].content}`;
+      apiMsgs[i - 1].content = mergeContent(apiMsgs[i - 1].content, apiMsgs[i].content);
       apiMsgs.splice(i, 1);
     }
   }
@@ -4350,7 +4895,7 @@ async function send(textOverride) {
     };
 
     const sig = ctl.signal;
-    if (mode.provider === 'claude') result = await callClaude(mode, apiMsgs, onChunk, sig);
+    if (mode.provider === 'claude') result = await callClaude(mode, toClaudeMessages(apiMsgs), onChunk, sig);
     else if (mode.provider === 'openai') result = await callOpenAICompat(mode, apiMsgs, onChunk, '/proxy/openai/v1/chat/completions', sig);
     else result = await callOpenAICompat(mode, apiMsgs, onChunk, '/v1/chat/completions', sig);
   } catch (err) {
@@ -4505,6 +5050,7 @@ async function loadModels(provider, current) {
   if (token !== modelRequest) return;      // provider changed while fetching
   modelsReady = true;
 
+  modelVision = data.vision || {};
   const models = data.models || [];
   if (!models.length) {
     showManualModel(true);
@@ -4545,12 +5091,14 @@ async function loadModels(provider, current) {
 
   if (current && models.includes(current)) {
     sel.value = current;
+    paintVisionHint(current);
   } else if (!current && models.length === 1) {
     // One model on offer: take it, and save it to the mode straight away.
     sel.value = models[0];
     if (editorDraft && editorDraft.id) {
       editorDraft.model = models[0];
-      persistModels([editorDraft.id], models[0]);
+      persistModels([editorDraft.id], models[0], modelVision[models[0]]);
+      suggestVision();
     }
   } else {
     sel.value = '';
@@ -4587,6 +5135,12 @@ function openEditor(modeId) {
   $('editor-delete').style.display = editorIsNew ? 'none' : '';
   $('e-wordlimit').checked = !!editorDraft.wordLimit;
   $('e-telldate').checked = !!editorDraft.tellDate;
+  const knownVision = modelVision[editorDraft.model || ''];
+  $('e-vision').checked = editorDraft.vision !== undefined
+    ? !!editorDraft.vision
+    : (typeof knownVision === 'boolean' ? knownVision : looksLikeVisionModel(editorDraft.model || ''));
+  paintVisionHint(editorDraft.model || '');
+  visionTouched = false;
   updateTellDatePreview();
   renderSkillList();
   updateThinkingVisibility();
@@ -4690,6 +5244,7 @@ async function saveEditor() {
     systemPrompt: $('e-prompt').value,
     wordLimit: $('e-wordlimit').checked,
     tellDate: $('e-telldate').checked,
+    vision: $('e-vision').checked,
   };
   if (editorIsNew) draft.id = 'm' + genId();
 
@@ -5095,7 +5650,7 @@ async function exportChats() {
   const name = `lilchat-export-${new Date().toISOString().slice(0, 10)}.json`;
   const text = JSON.stringify(payload, null, 2);
 
-  const native = window.pywebview && window.pywebview.api;
+  const native = nativeApi();
   if (native && native.save_file) {
     try {
       const path = await native.save_file(name, text);
@@ -5365,7 +5920,7 @@ $('banner-model').addEventListener('change', async e => {
   const id = e.target.value;
   const m = activeMode();
   if (!id || !m) return;
-  await persistModels([m.id], id);
+  await persistModels([m.id], id, modelVision[id]);
 });
 $('panel-edit').addEventListener('click', () => openEditor(activeModeId));
 $('head-model').addEventListener('click', () => openEditor(activeModeId));
@@ -5394,6 +5949,30 @@ $('e-telldate').addEventListener('change', () => {
   if (editorDraft) editorDraft.tellDate = $('e-telldate').checked;
   updateTellDatePreview();
 });
+$('e-vision').addEventListener('change', () => { visionTouched = true; });
+// Picking a vision-language model ticks the box; picking a plain model unticks
+// it — unless the user has already clicked the box themselves.
+const suggestVision = () => {
+  if (visionTouched) { paintVisionHint(currentEditorModel()); return; }
+  const model = currentEditorModel();
+  const known = modelVision[model];
+  $('e-vision').checked = typeof known === 'boolean' ? known : looksLikeVisionModel(model);
+  paintVisionHint(model);
+};
+const currentEditorModel = () =>
+  (($('e-model-text').hidden ? $('e-model-select').value : $('e-model-text').value) || '').trim();
+// What we actually know about the model's eyes: the server's word, a guess
+// from the name, or nothing.
+function paintVisionHint(model) {
+  const el = $('e-vision-hint');
+  if (!el) return;
+  if (model && modelVision[model]) el.textContent = 'The model server says this model can see images.';
+  else if (model && looksLikeVisionModel(model)) el.textContent = 'Looks like a vision-language model from its name.';
+  else el.textContent = model
+    ? 'The name doesn’t say it can see images — tick this only if the model accepts pictures.' : '';
+}
+$('e-model-select').addEventListener('change', suggestVision);
+$('e-model-text').addEventListener('input', suggestVision);
 
 $('e-maxtokens').addEventListener('input', () => {
   updateWordLimitPreview();
@@ -5459,16 +6038,23 @@ $('send-btn').addEventListener('click', () => {
   else send();
 });
 
-// Attach: a two-item menu, then the native dialog (or the page's file input).
+// Attach: the native dialog takes files and folders in one pick, so its menu
+// has one entry. A browser cannot offer both in one picker, so it keeps the
+// two entries (file input, webkitdirectory).
 $('attach-btn').addEventListener('click', e => {
   e.stopPropagation();
+  const native = !!(nativeApi() && nativeApi().pick_any);
+  $('attach-any').hidden = !native;
+  $('attach-files').hidden = native;
+  $('attach-folder').hidden = native;
   $('attach-menu').hidden = !$('attach-menu').hidden;
 });
 $('attach-menu').addEventListener('click', e => {
   const item = e.target.closest('[data-attach]');
   if (!item) return;
   $('attach-menu').hidden = true;
-  if (item.dataset.attach === 'folder') attachFolder();
+  if (item.dataset.attach === 'any') attachAny();
+  else if (item.dataset.attach === 'folder') attachFolder();
   else attachFiles();
 });
 document.addEventListener('click', () => { $('attach-menu').hidden = true; });
@@ -5642,7 +6228,10 @@ function startScrollDiagnostics() {
 init();
 </script>
 <div id="busy" role="status" aria-live="polite">
-  <div class="busy-box"><span class="busy-spin"></span><span id="busy-text">Working…</span></div>
+  <div class="busy-box">
+    <div class="busy-line"><span class="busy-spin"></span><span id="busy-text">Working…</span></div>
+    <div class="busy-track" id="busy-track" hidden><div class="busy-bar" id="busy-bar"></div></div>
+  </div>
 </div>
 
 </body>

@@ -15,6 +15,7 @@ from harness import (check, delete, fresh_data, post, put, req,  # noqa: E402
 PORT = 8892
 
 fresh_data("lilchat-server")
+import store  # noqa: E402
 server = start_server(PORT)
 
 
@@ -150,14 +151,16 @@ try:
     st, body = _unwrap(post(PORT, "/api/getting-started"))
     check("restore returns ids", st == 200 and body.get("chatId") == "start-chat", str(body)[:120])
     st, guide = get("/api/chats/start-chat")
-    check("guide has 24 local messages",
-          len(guide["messages"]) == 24 and all(m.get("local") for m in guide["messages"]),
+    guide_n = len(store.GETTING_STARTED_MESSAGES) + 1   # + the closing callout
+    check(f"guide has {guide_n} local messages",
+          len(guide["messages"]) == guide_n and all(m.get("local") for m in guide["messages"]),
           str(len(guide.get("messages", []))))
-    check("guide carries a version", guide.get("guideVersion") == 2, str(guide.get("guideVersion")))
+    check("guide carries a version", guide.get("guideVersion") == store.GUIDE_VERSION,
+          str(guide.get("guideVersion")))
     first = guide["createdAt"]
     st, body = _unwrap(post(PORT, "/api/getting-started"))
     st, again = get("/api/chats/start-chat")
-    check("restore is idempotent", again["createdAt"] == first and len(again["messages"]) == 24,
+    check("restore is idempotent", again["createdAt"] == first and len(again["messages"]) == guide_n,
           str(again["createdAt"]))
     check("restore reports that it refreshed", body.get("refreshed") is True, str(body)[:120])
 
@@ -167,7 +170,7 @@ try:
     st, body = _unwrap(post(PORT, "/api/getting-started"))
     st, kept = get("/api/chats/start-chat")
     check("touched guide is not replaced",
-          body.get("refreshed") is False and len(kept["messages"]) == 25, str(body)[:120])
+          body.get("refreshed") is False and len(kept["messages"]) == guide_n + 1, str(body)[:120])
 
     # ── export ────────────────────────────────────────────────────────────
     st, exp = get("/api/export")
@@ -180,6 +183,42 @@ try:
     st, m = get("/api/models?provider=claude")
     check("models without a key is a 200 with an error",
           st == 200 and m["models"] == [] and m["error"], str(m)[:120])
+
+    # A model list that states a model can see images is passed on as such.
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class ModelList(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"object": "list", "data": [
+                {"id": "server/vlm-one", "object": "model", "type": "vlm"},
+                {"id": "server/plain-one", "object": "model", "type": "llm"},
+                {"id": "server/caps-one", "object": "model", "capabilities": ["vision", "tools"]},
+            ]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    ml = ThreadingHTTPServer(("127.0.0.1", 9876), ModelList)
+    threading.Thread(target=ml.serve_forever, daemon=True).start()
+    try:
+        put(PORT, "/api/settings", {"llmBaseUrl": "http://127.0.0.1:9876"})
+        st, m = get("/api/models?provider=lan")
+        check("the model list is returned", m.get("models") == ["server/vlm-one", "server/plain-one", "server/caps-one"],
+              str(m.get("models")))
+        check("a model the server marks as vision (type or capabilities) is reported so",
+              m.get("vision") == {"server/vlm-one": True, "server/caps-one": True}, str(m.get("vision")))
+        put(PORT, "/api/settings", {"llmBaseUrl": "http://127.0.0.1:1234"})
+        st, m = get("/api/models?provider=lan")
+        check("a server that says nothing leaves the vision map empty",
+              not m.get("vision"), str(m)[:160])
+    finally:
+        ml.shutdown()
     st, st_ = get("/api/status")
     check("status shape",
           {"llm", "searxng", "searchBackend", "searchOk"} <= set(st_ or {}), str(st_)[:150])
@@ -322,19 +361,49 @@ try:
     f = next(m for m in cur["modes"] if m["id"] == "casual")["folders"][0]
     check("an old folder without an order gets an empty list", f.get("order") == [], str(f))
 
-    # tellDate: default off, round-trips
+    # tellDate and the length limit: on by default, and each can be turned off
     st, cur = get("/api/modes")
     casual0 = next(m for m in cur["modes"] if m["id"] == "casual")
-    check("tellDate defaults to off", casual0.get("tellDate") is False, str(casual0.get("tellDate")))
-    list_ = [dict(m, tellDate=True) if m["id"] == "casual" else m for m in cur["modes"]]
+    check("tellDate defaults to on", casual0.get("tellDate") is True, str(casual0.get("tellDate")))
+    check("wordLimit defaults to on", casual0.get("wordLimit") is True, str(casual0.get("wordLimit")))
+    check("the guide mode keeps both off",
+          all(m.get("tellDate") is False and m.get("wordLimit") is False
+              for m in cur["modes"] if m["id"] == "start"),
+          str([(m["id"], m.get("tellDate"), m.get("wordLimit")) for m in cur["modes"]]))
+    list_ = [dict(m, tellDate=False) if m["id"] == "casual" else m for m in cur["modes"]]
     put(PORT, "/api/modes", {"modes": list_})
     st, cur = get("/api/modes")
-    check("tellDate round-trips",
-          next(m for m in cur["modes"] if m["id"] == "casual").get("tellDate") is True)
-    check("other modes keep tellDate off",
-          all(m.get("tellDate") is False for m in cur["modes"] if m["id"] != "casual"),
+    check("turning tellDate off round-trips",
+          next(m for m in cur["modes"] if m["id"] == "casual").get("tellDate") is False)
+    check("any other mode keeps tellDate on",
+          all(m.get("tellDate") is True for m in cur["modes"] if m["id"] not in ("casual", "start")),
           str([(m["id"], m.get("tellDate")) for m in cur["modes"]]))
 finally:
     server.shutdown()
+
+# ── an older modes file is upgraded once ─────────────────────────────────
+try:
+    store.write_json(store.modes_path(), {"version": 1, "modes": [
+        {"id": "casual", "name": "Casual", "provider": "lan", "model": "qwen3-8b",
+         "wordLimit": False, "tellDate": False, "vision": False},
+        {"id": "search", "name": "Search", "provider": "lan", "model": "qwen3-8b",
+         "search": True, "wordLimit": False, "tellDate": False, "vision": False}]})
+    up = {m["id"]: m for m in store.load_modes()}
+    check("a version 1 modes file gets the length limit and the date switched on",
+          up["casual"].get("wordLimit") is True and up["casual"].get("tellDate") is True,
+          str((up["casual"].get("wordLimit"), up["casual"].get("tellDate"))))
+    check("other settings in that file are left alone", up["casual"].get("model") == "qwen3-8b")
+    with open(store.modes_path(), encoding="utf-8") as f:
+        saved = json.load(f)
+    check("the upgraded file is written as version 2", saved.get("version") == 2,
+          str(saved.get("version")))
+    # Turning one off after the upgrade sticks: no second upgrade.
+    store.save_modes([dict(m, tellDate=False) if m["id"] == "casual" else m
+                      for m in store.load_modes()])
+    again = {m["id"]: m for m in store.load_modes()}
+    check("after the upgrade, turning tellDate off is kept",
+          again["casual"].get("tellDate") is False, str(again["casual"].get("tellDate")))
+finally:
+    pass
 
 sys.exit(summary())

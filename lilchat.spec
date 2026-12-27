@@ -11,6 +11,7 @@ Bundle id and version come from the environment so a release build can stamp
 them; the defaults are the published identity.
 """
 import os
+from PyInstaller.utils.hooks import collect_all
 
 BUNDLE_ID = os.environ.get("LILCHAT_BUNDLE_ID", "com.nickmimic.lilchat")
 VERSION = os.environ.get("LILCHAT_VERSION", "0.1.0")
@@ -22,18 +23,38 @@ _HERE = os.path.abspath(SPECPATH) if "SPECPATH" in globals() else os.getcwd()
 _ICON = os.path.join(_HERE, "lilchat.icns")
 ICON = _ICON if os.path.exists(_ICON) else None
 
+# PyMuPDF reads PDFs (text, tables, page pictures, scans). Its package holds
+# compiled extensions and MuPDF itself as libmupdf.dylib, so all of it travels
+# with the app. Two parts are left out: pymupdf.layout's 50 MB of layout
+# models, which lilchat never loads, and the C headers in mupdf-devel.
+_mupdf_binaries, _mupdf_datas, _mupdf_hidden = collect_all("pymupdf")
+_mupdf_datas = [d for d in _mupdf_datas
+                if "/layout/" not in ("/" + d[0].replace(os.sep, "/"))
+                and "/mupdf-devel/" not in ("/" + d[0].replace(os.sep, "/"))]
+_mupdf_hidden = [h for h in _mupdf_hidden if not h.startswith("pymupdf.layout")]
+
 a = Analysis(
     ["app.py"],
     pathex=[],
-    binaries=[],
+    binaries=_mupdf_binaries,
     datas=[
         ("chat.html", "."),
         # Licence texts travel with the app: the AGPL asks for the licence to
         # be passed on, and the notices name the bundled search engine.
         ("LICENSE", "."),
         ("THIRD_PARTY_NOTICES.txt", "."),
+        *_mupdf_datas,
     ],
-    hiddenimports=["webview.platforms.cocoa"],
+    # Vision is Apple's OCR framework, reached through PyObjC for scanned PDFs.
+    # The pymupdf submodules are listed outright as well: table.py pulls in
+    # _table_refine / _table_spans / _table_headers / _table_union, and a
+    # dynamic import that is missed at freeze time only shows up when a PDF
+    # with a table is opened.
+    hiddenimports=["webview.platforms.cocoa", "Vision", *_mupdf_hidden,
+                   "pymupdf.table", "pymupdf._table_refine", "pymupdf._table_spans",
+                   "pymupdf._table_headers", "pymupdf._table_union",
+                   "pymupdf._textsearch", "pymupdf._tgif", "pymupdf.tgif",
+                   "pymupdf._wxcolors", "pymupdf.unified_field_model"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -41,6 +62,16 @@ a = Analysis(
     excludes=["tkinter", "pydoc_data", "test", "unittest", "distutils"],
     noarchive=False,
 )
+
+# The standard PyMuPDF hook collects every data file in the package, which
+# includes pymupdf/layout (50 MB of layout models lilchat never imports) and
+# the C headers in pymupdf/mupdf-devel. Leave those out of the bundle.
+def _unused_pymupdf(entry):
+    text = "/".join(str(x) for x in entry[:2]).replace(os.sep, "/")
+    return "/pymupdf/layout/" in text or "/pymupdf/mupdf-devel/" in text
+
+a.datas = [d for d in a.datas if not _unused_pymupdf(d)]
+a.binaries = [b for b in a.binaries if not _unused_pymupdf(b)]
 
 pyz = PYZ(a.pure)
 

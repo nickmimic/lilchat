@@ -42,7 +42,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 - **Modes.** The sidebar on the left lists modes. Each mode has its own provider, model, system prompt, skill files, max tokens, thinking on or off, and search on or off. Built in: **Casual**, **Search**, and **Getting Started**, a short guided tour. Click **+ Add** to make your own. Pick an icon from 50 built-in line icons or use an emoji.
 - **Chats and folders.** The second sidebar lists the chats of the current mode. Group them in folders and drag them to reorder.
 - **Web search.** Shows the cleaned query and the result titles above each answer. Official sources are preferred, and a mode can also read the top page for figures. If a page is blocked, the note tells you why.
-- **Attachments.** The **+** button opens the macOS file picker, for files or a folder. Nothing is sent until you press Send. Text files only (no PDF or Office files). The file text stays in the chat, so follow-up questions still work, and you can remove a file from later requests with its ✕.
+- **Attachments.** The **+** button opens the macOS file picker, for files or a folder. Nothing is sent until you press Send. Text and code files, **PDF** (text; tables become Markdown; each page is marked), **Word** (`.docx`: headings, lists, bold/italic, tables, links; old `.doc` as plain text) and **pictures** (PNG, JPEG, WebP, GIF, BMP, TIFF; shrunk to 1280 px). A PDF with no text layer is offered for **OCR** with Apple's Vision (about a second a page; it asks first above 10 pages, and the window is blocked while it reads). Pictures printed in a PDF (or embedded in a Word file) are noted as left out of the text; for a **vision-language model** (Qwen-VL, LLaVA, Gemma 3, GPT-4o…) the pictures are attached to the message as images automatically — *This model can see images* in the mode editor is ticked for a model whose name says it is a vision model, or when the model server reports it, and the editor says which of the two it went on; the chip's `img` button takes them back out, and the text of the file says they are attached. The file text stays in the chat, so follow-up questions still work, and you can remove a file from later requests with its ✕.
 - **Skills.** Attach `.md` or `.txt` files to a mode. The text is added to that mode's system prompt, with a token estimate and a warning when it gets large.
 - **Stop and Continue.** Stop (or Escape) halts the reply and tells the server to close the connection to your model. A truncated or stopped reply has a **Continue** button.
 - **Claude and OpenAI (optional).** Add an API key in Settings and pick that provider per mode. Keys stay on the server and are never sent to the page.
@@ -63,7 +63,9 @@ lilchat can serve its UI on your network at `http://<mac-ip>:8889/`. This is on 
 
 ## Limits
 
-- Apple Silicon only. Port 8889 is fixed.
+- Apple Silicon only. Port 8889 is fixed. The app is about 190 MB: PyMuPDF (the PDF reader) is the largest part of it.
+- Word `.xlsx`, `.pptx`, `.rtf`, `.odt` and HEIC pictures are not read (they are listed as skipped). Whether a model can see images is judged from its name or from what the model server reports; lilchat never probes the model itself, so a model with an unusual name may need *This model can see images* ticked by hand.
+- Scanned pages are read in English and the other languages Vision knows, as text only: tables inside a scan come out as lines, not as a table.
 - The build is not notarized, so expect the first-launch steps above.
 - Search depends on public search engines, which sometimes block or rate-limit. When a search fails or looks unrelated, the note under your message says so.
 - Small local models make mistakes with line counts and long documents, so check anything important.
@@ -72,7 +74,7 @@ lilchat can serve its UI on your network at `http://<mac-ip>:8889/`. This is on 
 
 ```
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python pywebview pyinstaller
+uv pip install --python .venv/bin/python pywebview pyinstaller pymupdf pyobjc-framework-Vision
 
 ./build_searxng.sh     # once: freezes the bundled search engine
 ./build_app.sh         # runs the tests, builds and signs (ad-hoc), smoke-tests

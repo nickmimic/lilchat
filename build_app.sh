@@ -24,7 +24,7 @@ PY=".venv/bin/python"
 if [ ! -x "$PY" ]; then
   echo "No .venv found. One-time setup:"
   echo "  uv venv --python 3.12 .venv"
-  echo "  uv pip install --python .venv/bin/python pywebview pyinstaller"
+  echo "  uv pip install --python .venv/bin/python pywebview pyinstaller pymupdf pyobjc-framework-Vision"
   exit 1
 fi
 

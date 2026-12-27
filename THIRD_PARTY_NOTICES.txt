@@ -60,11 +60,25 @@ searx/static in the SearXNG source.
   pyobjc-framework-Quartz 13.1                     MIT
   pyobjc-framework-Security 13.1                   MIT
   pyobjc-framework-UniformTypeIdentifiers 13.1     MIT
+  pyobjc-framework-Vision 13.1                     MIT
   pyobjc-framework-WebKit 13.1                     MIT
+  pymupdf 2.3 (PyMuPDF)                            AGPL-3.0-or-later
   typing_extensions 4.16.0                         PSF-2.0
 
   The window itself is Apple's WKWebView, part of macOS; it is used, not
-  redistributed.
+  redistributed. The same is true of the Vision framework (VNRecognizeText-
+  Request), which reads text off scanned PDF pages: only PyObjC's bridge to
+  it is in the bundle, the recognition itself is macOS's own.
+
+  PyMuPDF reads PDFs: text, tables, page pictures, and the pages handed to
+  Vision for OCR. It is unmodified upstream code by Artifex Software, Inc.
+  (https://github.com/pymupdf/PyMuPDF, https://mupdf.com), licensed under the
+  GNU Affero General Public License version 3 or later. The compiled library
+  it wraps, MuPDF (libmupdf.dylib), is also AGPL-3.0-or-later. Because lilchat
+  itself is AGPL-3.0-or-later, the two are under the same licence; the full
+  licence text is section 8 below and in LICENSE. lilchat removes two parts
+  of the PyMuPDF wheel it does not use: the layout models under
+  pymupdf/layout and the C headers under pymupdf/mupdf-devel.
 
 
 5. Packages shipped inside the bundled SearXNG
@@ -113,6 +127,10 @@ AGPL-3.0-or-later. Two are worth naming explicitly:
     incompatible with shipping lilchat at all; with it, the usual reading is
     that the bootloader is a build tool, not a linked part of the program.
   * python-dateutil — dual licensed; treated as BSD-3-Clause here.
+  * PyMuPDF / MuPDF — AGPL-3.0-or-later, the same licence as lilchat. Shipping
+    it adds no condition lilchat does not already carry: the source of both is
+    available upstream at the links above, and the copy in the bundle is
+    unmodified.
 
 If you redistribute a modified lilchat, keep this file and LICENSE with it, and
 make your modified source available as the AGPL requires (lilchat is used over

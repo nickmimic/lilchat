@@ -342,10 +342,40 @@ def _known_folders() -> dict:
 # The composer caps a message at 30,000 characters; the store enforces it too,
 # so a hand-edited or imported file cannot grow a chat without bound.
 MAX_ATTACH_CHARS = 30_000
+MAX_IMAGE_CHARS = 6_000_000      # one picture as a data URL (extract.py's cap)
+IMAGE_PREFIXES = ("data:image/jpeg;base64,", "data:image/png;base64,",
+                  "data:image/webp;base64,", "data:image/gif;base64,")
+KINDS = ("pdf", "docx", "doc")
+
+
+def _clean_meta(raw) -> dict:
+    """The extraction facts a chip shows: pages, tables, pictures left out."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ("pages", "tables", "images"):
+        try:
+            n = int(raw.get(key) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            out[key] = min(n, 100_000)
+    if raw.get("ocr") is True:
+        out["ocr"] = True
+    if raw.get("truncated") is True:
+        out["truncated"] = True
+    if raw.get("plain") is True:
+        out["plain"] = True
+    pages = raw.get("imagePages")
+    if isinstance(pages, list):
+        nums = [int(p) for p in pages[:40] if isinstance(p, (int, float)) and int(p) > 0]
+        if nums:
+            out["imagePages"] = nums
+    return out
 
 
 def clean_message(msg):
-    """Bound and type-check one message's attached file text."""
+    """Bound and type-check one message's attached files and pictures."""
     if not isinstance(msg, dict):
         return msg
     files = msg.get("files")
@@ -356,8 +386,34 @@ def clean_message(msg):
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()[:200]
+        if not name:
+            continue
+        # A picture: a data:image URL and nothing else. Anything else (an
+        # html data URL, a remote URL, a path) is not an image attachment.
+        image = item.get("image")
+        if image is not None:
+            if not (isinstance(image, str) and image.startswith(IMAGE_PREFIXES)
+                    and len(image) <= MAX_IMAGE_CHARS):
+                continue
+            try:
+                width = max(0, min(20_000, int(item.get("width") or 0)))
+                height = max(0, min(20_000, int(item.get("height") or 0)))
+                tokens = max(1, min(1_000_000, int(item.get("tokens") or 1000)))
+            except (TypeError, ValueError):
+                width = height = 0
+                tokens = 1000
+            entry = {"name": name, "image": image, "mime": image[5:image.index(";")],
+                     "width": width, "height": height, "chars": 0, "tokens": tokens}
+            if item.get("removed") is True:
+                entry["removed"] = True
+            # A picture that came out of a PDF page or a Word file: the name
+            # of that attachment, so its chip knows the pictures went along.
+            if isinstance(item.get("fromDoc"), str) and item["fromDoc"].strip():
+                entry["fromDoc"] = item["fromDoc"].strip()[:200]
+            clean.append(entry)
+            continue
         body = item.get("text")
-        if not name or not isinstance(body, str):
+        if not isinstance(body, str):
             continue
         body = body[:MAX_ATTACH_CHARS]
         entry = {"name": name, "text": body,
@@ -366,6 +422,11 @@ def clean_message(msg):
             entry["removed"] = True
         if item.get("lineNumbers") is True:
             entry["lineNumbers"] = True
+        if item.get("kind") in KINDS:
+            entry["kind"] = item["kind"]
+        meta = _clean_meta(item.get("meta"))
+        if meta:
+            entry["meta"] = meta
         clean.append(entry)
     if clean:
         msg["files"] = clean
@@ -448,7 +509,7 @@ GETTING_STARTED_ID = "start"
 GETTING_STARTED_CHAT = "start-chat"
 # Bump when the guide's text changes; stored copies older than this are
 # refreshed on launch as long as nobody has talked to them.
-GUIDE_VERSION = 2
+GUIDE_VERSION = 4
 _guide_checked = False
 
 GETTING_STARTED_MESSAGES = (
@@ -506,8 +567,17 @@ GETTING_STARTED_MESSAGES = (
     ("user", "What about my other devices?"),
     ("assistant",
      "Settings → Network. With “Allow other devices on my network” on, open "
-     "http://<your-mac>:8889/ from a phone or another Mac. The keys stay on this Mac: another "
+     "“http://<your-mac>:8889/” from a phone or another Mac. The keys stay on this Mac: another "
      "device can chat but cannot read or change them."),
+    ("user", "Can I attach a PDF or a Word file?"),
+    ("assistant",
+     "Yes — the **+** button takes text, PDF, Word and pictures. PDFs keep their page markers, "
+     "tables become Markdown tables, and a picture inside one is noted as left out. A scanned PDF "
+     "(no text layer) is offered for OCR; over 10 pages it tells you how long it will take first. "
+     "`.docx` keeps headings, lists and tables; old `.doc` comes in as plain text. Pictures, and "
+     "the pictures inside a PDF or Word file, reach a vision model when “This model can see images” "
+     "is ticked in the mode editor — they go along on their own, and the chip’s `img` button takes "
+     "them back out."),
 )
 
 # Closing callout: rendered as a tinted block with a large "SCROLL TO TOP"
@@ -535,6 +605,9 @@ def getting_started_mode(settings: dict) -> dict:
         "systemPrompt": "",
         "skills": [],
         "readTop": False,
+        "tellDate": False,
+        "wordLimit": False,
+        "vision": False,
         "folders": [],
     }
 
@@ -667,24 +740,60 @@ def normalize_mode(raw: dict, index: int = 0) -> dict:
         "systemPrompt": str(raw.get("systemPrompt") or "")[:MAX_PROMPT],
         "skills": skills,
         "folders": normalize_folders(raw.get("folders")),
-        # Optional: one sentence appended to the system text telling the model
-        # its length budget. Off unless the user ticks it.
-        "wordLimit": bool(raw.get("wordLimit", False)),
+        # One sentence appended to the system text telling the model its
+        # length budget. On unless the user turns it off.
+        "wordLimit": bool(raw.get("wordLimit", True)),
         # Warn in the composer once the conversation passes this many tokens.
         "contextWarn": max(500, min(200000, int(raw.get("contextWarn") or 6000))),
         # Read the top search result's page (not just the snippet). On by
         # default only for the built-in Search mode, including for installs
         # that predate the option.
         "readTop": bool(raw.get("readTop", mid == "search")),
-        # One line with today's date, for modes that do not search.
-        "tellDate": bool(raw.get("tellDate", False)),
+        # One line with today's date, for modes that do not search. On
+        # unless the user turns it off.
+        "tellDate": bool(raw.get("tellDate", True)),
+        # Pictures (attached images, PDF pages) are sent as image parts only
+        # when this is on. Defaults to what the model's name suggests.
+        "vision": (bool(raw["vision"]) if isinstance(raw.get("vision"), bool)
+                   else looks_like_vision_model(str(raw.get("model") or ""))),
     }
 
 
+# Model names that are vision-language models. Only a default for the
+# checkbox in the editor — the user can always turn it on or off.
+_VISION_RE = re.compile(
+    r"(?:^|[-_/.:])(?:vl|vision|llava|moondream|internvl|minicpm-v|glm-4v|kimi-vl|"
+    r"llama-?3?\.?2?-?vision)(?:$|[-_/.:\d])|gemma-?3|pixtral|phi-4-multimodal|"
+    r"granite.*vision|qwen.*vl|llama.*vision|mistral-small.*3\.[12]|"
+    r"gpt-4o|gpt-4\.1|gpt-4-turbo|chatgpt-4o|claude", re.IGNORECASE)
+
+
+def looks_like_vision_model(model: str) -> bool:
+    return bool(model and _VISION_RE.search(str(model)))
+
+
+# Version 2: the length-limit sentence and today's date are on by default
+# (version 1 stored them off, and said so explicitly, so they are upgraded).
+MODES_VERSION = 2
+
+
 def _create_default_modes() -> list[dict]:
-    modes = default_modes(load_settings())
-    write_json(modes_path(), {"version": 1, "modes": modes})
+    modes = [normalize_mode(m, i) for i, m in enumerate(default_modes(load_settings()))]
+    write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
     return modes
+
+
+def _upgrade_modes(raw: list, version: int) -> tuple[list, bool]:
+    """One-time upgrade of stored modes. In version 1 the length-limit line and
+    today's date were off unless ticked; both are on by default now."""
+    if version >= MODES_VERSION:
+        return raw, False
+    out = []
+    for item in raw or []:
+        if isinstance(item, dict) and str(item.get("id") or "") != GETTING_STARTED_ID:
+            item = {**item, "wordLimit": True, "tellDate": True}
+        out.append(item)
+    return out, True
 
 
 def load_modes() -> list[dict]:
@@ -692,21 +801,30 @@ def load_modes() -> list[dict]:
     existed, so nothing disappears from the sidebar after upgrading."""
     with _lock:
         data = read_json(modes_path(), None)
+        version = 1
         if isinstance(data, dict):
             raw = data.get("modes")
+            try:
+                version = int(data.get("version") or 1)
+            except (TypeError, ValueError):
+                version = 1
         elif isinstance(data, list):
             raw = data
         else:
             raw = None
 
+        raw, upgraded = _upgrade_modes(raw or [], version)
         modes = []
-        for i, item in enumerate(raw or []):
+        for i, item in enumerate(raw):
             try:
                 modes.append(normalize_mode(item, i))
             except ValueError:
                 continue            # skip a broken entry, keep the rest
         if not modes:
             modes = _create_default_modes()
+        elif upgraded:
+            # Keep the upgrade: a failed write only means it is redone next load.
+            write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
 
     _seed_getting_started(modes)
     ensure_guide_current()
@@ -732,7 +850,7 @@ def _seed_getting_started(modes: list[dict]) -> bool:
     mode["order"] = len(modes)
     modes.append(mode)
     with _lock:
-        write_json(modes_path(), {"version": 1, "modes": modes})
+        write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
         put_chat(getting_started_chat(mode["id"]))
     return True
 
@@ -785,7 +903,7 @@ def restore_getting_started() -> dict:
             mode = getting_started_mode(s)
             mode["order"] = len(modes)
             modes.append(mode)
-            write_json(modes_path(), {"version": 1, "modes": modes})
+            write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
 
         existing = get_chat(GETTING_STARTED_CHAT)
         if existing and not _guide_is_untouched(existing):
@@ -816,7 +934,7 @@ def save_modes(raw_modes: list) -> list[dict]:
         clean.append(mode)
 
     with _lock:
-        write_json(modes_path(), {"version": 1, "modes": clean})
+        write_json(modes_path(), {"version": MODES_VERSION, "modes": clean})
     return copy.deepcopy(clean)
 
 
@@ -835,7 +953,7 @@ def delete_mode(mode_id: str, move_to: str | None = None) -> None:
         remaining = [m for m in modes if m["id"] != mode_id]
         for i, m in enumerate(remaining):
             m["order"] = i
-        write_json(modes_path(), {"version": 1, "modes": remaining})
+        write_json(modes_path(), {"version": MODES_VERSION, "modes": remaining})
 
         kept = []
         for entry in chat_index():
@@ -873,7 +991,7 @@ def delete_folder(mode_id: str, folder_id: str) -> None:
 
     with _lock:
         mode["folders"] = [f for f in mode["folders"] if f["id"] != folder_id]
-        write_json(modes_path(), {"version": 1, "modes": modes})
+        write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
 
         idx = chat_index()
         changed = False

@@ -13,6 +13,7 @@ that only the packaged build can break:
 Exit code 0 = pass. Not named test_*.py on purpose: run_tests.sh runs before
 the build, when the bundle is stale.
 """
+import base64
 import json
 import os
 import shutil
@@ -81,6 +82,69 @@ def wait_for(url, seconds=45):
             pass
         time.sleep(0.3)
     return False
+
+
+def _docx_pic_bytes():
+    """A .docx holding one real PNG picture (for the vision path)."""
+    import io
+    import zipfile
+    import pymupdf
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    doc_xml = (f'<?xml version="1.0"?><w:document xmlns:w="{W}"><w:body>'
+               '<w:p><w:r><w:t>Chart:</w:t></w:r></w:p><w:p><w:r><w:drawing/></w:r></w:p>'
+               '</w:body></w:document>')
+    rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/image" Target="media/image1.png"/></Relationships>')
+    px = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 64, 40), False)
+    px.clear_with(90)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", doc_xml)
+        z.writestr("word/_rels/document.xml.rels", rels)
+        z.writestr("word/media/image1.png", px.tobytes("png"))
+    return buf.getvalue()
+
+
+def _pdf_bytes():
+    """A one-page PDF with a heading, a sentence and a bordered table."""
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 80), "Quarterly report", fontsize=16)
+    page.insert_text((72, 120), "Revenue grew in the second quarter.", fontsize=11)
+    rows = [["Item", "Q1"], ["Revenue", "120"]]
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            rect = pymupdf.Rect(72 + c * 120, 160 + r * 26, 72 + (c + 1) * 120, 160 + (r + 1) * 26)
+            page.draw_rect(rect, color=(0, 0, 0), width=0.8)
+            page.insert_text((rect.x0 + 4, rect.y0 + 17), cell, fontsize=11)
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def _scan_bytes():
+    """A one-page image-only PDF: the same page rendered at 150 dpi as a picture."""
+    import pymupdf
+    src = pymupdf.open(stream=_pdf_bytes(), filetype="pdf")
+    png = src[0].get_pixmap(dpi=150).tobytes("png")
+    src.close()
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=png)
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def _extract(payload, timeout=60):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}/api/extract", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "X-Lilchat": "1"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
 
 
 def main() -> int:
@@ -180,6 +244,42 @@ def main() -> int:
         check("a full reply streams through the built relay",
               "Smoke " in body and "reply." in body and "[DONE]" in body, body[:160])
         check("the usage chunk survives", "completion_tokens" in body, body[-120:])
+
+        # The frozen bundle can read a PDF: PyMuPDF and its MuPDF library made
+        # it into the app, tables come out as Markdown, pages render.
+        b64 = base64.b64encode(_pdf_bytes()).decode("ascii")
+        out = _extract({"name": "report.pdf", "b64": b64})
+        item = (out.get("files") or [{}])[0]
+        check("the bundle reads a PDF's text and table",
+              item.get("kind") == "pdf" and "Quarterly report" in item.get("text", "")
+              and "|Revenue|120|" in item.get("text", "")
+              and (item.get("meta") or {}).get("tables") == 1, json.dumps(out)[:240])
+        pages = _extract({"op": "pages", "name": "report.pdf", "b64": b64, "pages": [1]})
+        pimg = (pages.get("images") or [{}])[0]
+        check("the bundle renders a PDF page as a picture",
+              str(pimg.get("image", "")).startswith("data:image/jpeg;base64,")
+              and pimg.get("width", 0) > 0, json.dumps(pages)[:160])
+        db64 = base64.b64encode(_docx_pic_bytes()).decode("ascii")
+        dpics = _extract({"op": "pictures", "name": "brief.docx", "b64": db64})
+        dimg = (dpics.get("images") or [{}])[0]
+        check("the bundle reads a Word file's picture for a vision model",
+              dimg.get("name") == "brief — picture 1"
+              and str(dimg.get("image", "")).startswith("data:image/")
+              and dimg.get("width") == 64, json.dumps(dpics)[:160])
+
+        # A scan: recognised as one, then read by Vision through the bundle's
+        # own PyObjC bridge.
+        sb64 = base64.b64encode(_scan_bytes()).decode("ascii")
+        probe = _extract({"name": "scan.pdf", "b64": sb64})
+        check("the bundle sees that a scan has no text layer",
+              not probe.get("files") and len(probe.get("pendingOcr") or []) == 1,
+              json.dumps(probe)[:200])
+        ocr = _extract({"name": "scan.pdf", "b64": sb64, "ocr": True}, timeout=90)
+        oitem = (ocr.get("files") or [{}])[0]
+        check("the bundle reads a scan with Vision",
+              (oitem.get("meta") or {}).get("ocr") is True
+              and "Quarterly report" in " ".join(oitem.get("text", "").split()),
+              json.dumps(ocr)[:240])
     finally:
         stub.shutdown()
         proc.send_signal(signal.SIGTERM)
