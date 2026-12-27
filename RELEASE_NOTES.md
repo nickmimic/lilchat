@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# lilchat 0.1.0
+# lilchat 0.2.0
 
-The first release. A small native macOS app for a local, OpenAI-compatible
+The second release. A small native macOS app for a local, OpenAI-compatible
 model: modes with their own settings, folders, skills, honest search, and a
-Stop button that stops the model.
+Stop button that stops the model — now with PDF, Word and picture
+attachments, vision-language models, one files-or-folders picker, activity
+while searching, and new defaults.
 
 ## What it does
 
@@ -80,7 +82,7 @@ Stop button that stops the model.
 
 ## Install
 
-Download `lilchat-0.1.0-arm64.dmg`, open it, drag **lilchat** to Applications.
+Download `lilchat-0.2.0-arm64.dmg`, open it, drag **lilchat** to Applications.
 See the README for the first-launch steps on macOS and for pointing it at your
 model.
 

@@ -1,4 +1,4 @@
-lilchat 0.1.0 — third-party notices
+lilchat 0.2.0 — third-party notices
 ===================================
 
 lilchat is Copyright (C) 2026 nickmimic and is licensed under the GNU Affero

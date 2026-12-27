@@ -33,7 +33,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
 APP = os.path.join(PROJECT, "dist", "lilchat.app")
 BIN = os.path.join(APP, "Contents", "MacOS", "lilchat")
-DMG = os.path.join(PROJECT, "dist", "lilchat-0.1.0-arm64.dmg")
+# The one place the version is written is proxy.py; follow it here too.
+VERSION = re.search(r'DEFAULT_VERSION = "([^"]+)"',
+                    open(os.path.join(PROJECT, "proxy.py"), encoding="utf-8").read()).group(1)
+DMG = os.path.join(PROJECT, "dist", f"lilchat-{VERSION}-arm64.dmg")
 
 PORT = 8889
 STUB_PORT = 9995
@@ -384,7 +387,7 @@ def main() -> int:
                 api("/api/settings", "PUT", {"llmBaseUrl": f"http://127.0.0.1:{STUB_PORT}"})
                 st, body = api("/api/about")
                 check("c. the installed copy reports its identity",
-                      '"version": "0.1.0"' in body and "com.nickmimic.lilchat" in body,
+                      f'"version": "{VERSION}"' in body and "com.nickmimic.lilchat" in body,
                       body[:160])
                 payload = json.dumps({"model": "stub", "stream": True,
                                       "messages": [{"role": "user", "content": "hi"}]}).encode()
@@ -432,7 +435,7 @@ def main() -> int:
         plist = plistlib.load(fh)
     check("b. the bundle's identity is the published one",
           plist.get("CFBundleIdentifier") == "com.nickmimic.lilchat"
-          and plist.get("CFBundleShortVersionString") == "0.1.0",
+          and plist.get("CFBundleShortVersionString") == VERSION,
           f"{plist.get('CFBundleIdentifier')} {plist.get('CFBundleShortVersionString')}")
 
     stub.shutdown()

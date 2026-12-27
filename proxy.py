@@ -1519,7 +1519,7 @@ def models_for(provider: str) -> dict:
 
 # ── settings helpers ─────────────────────────────────────────────────────
 APP_SOURCE_URL = "https://github.com/nickmimic/lilchat"
-DEFAULT_VERSION = "0.1.0"
+DEFAULT_VERSION = "0.2.0"
 MIN_MACOS = "11.0"
 
 

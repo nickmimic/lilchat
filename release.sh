@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-VERSION="${LILCHAT_VERSION:-0.1.0}"
+VERSION="${LILCHAT_VERSION:-0.2.0}"
 ARCH="arm64"
 APP="dist/lilchat.app"
 DMG="dist/lilchat-${VERSION}-${ARCH}.dmg"

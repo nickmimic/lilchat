@@ -14,7 +14,7 @@ import os
 from PyInstaller.utils.hooks import collect_all
 
 BUNDLE_ID = os.environ.get("LILCHAT_BUNDLE_ID", "com.nickmimic.lilchat")
-VERSION = os.environ.get("LILCHAT_VERSION", "0.1.0")
+VERSION = os.environ.get("LILCHAT_VERSION", "0.2.0")
 BUILD_NUMBER = os.environ.get("LILCHAT_BUILD", VERSION)
 MIN_MACOS = os.environ.get("LILCHAT_MIN_MACOS", "11.0")
 

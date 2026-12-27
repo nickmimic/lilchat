@@ -32,12 +32,29 @@ def get(path):
     return st, body
 
 
+# One version string lives in proxy.py; the plist, the dmg name and /api/about
+# are all checked against it, so a release bump touches that one line.
+VERSION = re.search(r'DEFAULT_VERSION = "([^"]+)"', text("proxy.py")).group(1)
+
+
 try:
+    # One version string, everywhere: proxy.py is the source, the build and
+    # release scripts default to it, and the bundle is checked further down.
+    defaults = {
+        "build_app.sh": re.search(r'VERSION="\$\{LILCHAT_VERSION:-(.+?)\}"', text("build_app.sh")),
+        "release.sh": re.search(r'VERSION="\$\{LILCHAT_VERSION:-(.+?)\}"', text("release.sh")),
+        "lilchat.spec": re.search(r'LILCHAT_VERSION", "(.+?)"\)', text("lilchat.spec")),
+    }
+    wrong = [f"{name}={m.group(1) if m else '?'}" for name, m in defaults.items()
+             if not m or m.group(1) != VERSION]
+    check(f"build_app.sh, release.sh and the spec default to the same version ({VERSION})",
+          not wrong, ", ".join(wrong))
+
     # ── /api/about ───────────────────────────────────────────────────────
     st, body = get("/api/about")
     info = json.loads(body) if st == 200 else {}
     check("/api/about answers", st == 200, str(st))
-    check("the version comes from the build", info.get("version") == "0.1.0",
+    check(f"the version comes from the build ({VERSION})", info.get("version") == VERSION,
           str(info.get("version")))
     check("it names the licence", info.get("license") == "AGPL-3.0-or-later",
           str(info.get("license")))
@@ -146,8 +163,18 @@ try:
     bundle = os.path.join(PROJECT, "dist", "lilchat.app")
     stale = (not os.path.isdir(bundle)
              or os.path.getmtime(bundle) < os.path.getmtime(os.path.join(PROJECT, "lilchat.spec")))
+    # A version bump: the bundle on disk is the previous release. In the
+    # pre-build run (LILCHAT_PREBUILD=1, set by build_app.sh) it is expected to
+    # carry the old number; the strict post-build run has no such excuse.
+    if os.environ.get("LILCHAT_PREBUILD") == "1" and not stale:
+        try:
+            import plistlib
+            with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as fh:
+                stale = plistlib.load(fh).get("CFBundleShortVersionString") != VERSION
+        except (OSError, ValueError):
+            stale = True
     if stale:
-        print("      (bundle is older than the spec; bundle checks deferred to the build)")
+        print("      (bundle is older than the spec or another version; bundle checks deferred to the build)")
     elif os.path.isdir(app_resources):
         check("the app ships its licence", os.path.isfile(os.path.join(app_resources, "LICENSE")))
         check("the app ships the notices",
@@ -160,9 +187,9 @@ try:
         check("the bundle id is the published one",
               plist.get("CFBundleIdentifier") == "com.nickmimic.lilchat",
               str(plist.get("CFBundleIdentifier")))
-        check("the bundle carries version 0.1.0",
-              plist.get("CFBundleShortVersionString") == "0.1.0"
-              and plist.get("CFBundleVersion") == "0.1.0",
+        check(f"the bundle carries version {VERSION}",
+              plist.get("CFBundleShortVersionString") == VERSION
+              and plist.get("CFBundleVersion") == VERSION,
               f"{plist.get('CFBundleShortVersionString')} / {plist.get('CFBundleVersion')}")
         check("the bundle states its minimum macOS",
               str(plist.get("LSMinimumSystemVersion", "")).startswith("11"),

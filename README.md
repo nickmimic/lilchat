@@ -8,7 +8,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 
 ## Download
 
-**[Latest release](https://github.com/nickmimic/lilchat/releases/latest)**, or the file directly: [lilchat-0.1.0-arm64.dmg](https://github.com/nickmimic/lilchat/releases/download/v0.1.0/lilchat-0.1.0-arm64.dmg)
+**[Latest release](https://github.com/nickmimic/lilchat/releases/latest)**, or the file directly: [lilchat-0.2.0-arm64.dmg](https://github.com/nickmimic/lilchat/releases/download/v0.2.0/lilchat-0.2.0-arm64.dmg)
 
 - Requires Apple Silicon (arm64) and macOS 11 or later. There is no Intel build.
 - Open source under AGPL-3.0-or-later. Search is bundled (SearXNG, also AGPL-3.0-or-later).

@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 BUNDLE_ID="${LILCHAT_BUNDLE_ID:-com.nickmimic.lilchat}"
-VERSION="${LILCHAT_VERSION:-0.1.0}"
+VERSION="${LILCHAT_VERSION:-0.2.0}"
 BUILD_NUMBER="${LILCHAT_BUILD:-$VERSION}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
@@ -38,8 +38,10 @@ for f in LICENSE THIRD_PARTY_NOTICES.txt; do
   [ -f "$f" ] || { echo "missing $f — it is shipped inside the app"; exit 1; }
 done
 
-# Nothing ships that fails its own tests.
-if ! ./run_tests.sh; then
+# Nothing ships that fails its own tests. LILCHAT_PREBUILD lets
+# test_release defer the bundle-identity checks to the fresh bundle built
+# below (needed when this release changes the version number).
+if ! LILCHAT_PREBUILD=1 ./run_tests.sh; then
   echo
   echo "Tests failed — refusing to build. Run ./run_tests.sh to see the details."
   exit 1
