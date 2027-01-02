@@ -161,6 +161,20 @@ SEARCH_REGIONS = ("auto", "en-US", "en-GB", "en-CA", "en-AU", "de-DE",
                   "fr-FR", "es-ES", "ja-JP")
 SEARCH_PROVIDERS = ("none", "brave", "tavily", "serper")
 
+# Document text limits (characters). 30,000 is the default; the setting can
+# raise it to 2,000,000 for whole books — the ceiling is the model's context.
+DEFAULT_DOC_CHARS = 30_000
+MIN_DOC_CHARS = 5_000
+MAX_DOC_CHARS = 2_000_000
+
+
+def max_doc_chars() -> int:
+    """The user's document-text limit, from Settings → Chats."""
+    try:
+        return int(load_settings().get("maxDocChars") or DEFAULT_DOC_CHARS)
+    except (TypeError, ValueError):
+        return DEFAULT_DOC_CHARS
+
 
 def default_settings() -> dict:
     return {
@@ -171,6 +185,10 @@ def default_settings() -> dict:
         "lanAccess": True,
         "searchRegion": "en-US",
         "searchProvider": "none",
+        # How much document text one message may carry (Settings → Chats).
+        # Feeds extract's per-document limit, attachments' per-message total,
+        # clean_message's save ceiling and the page's composer.
+        "maxDocChars": DEFAULT_DOC_CHARS,
         # Provider + model + prompt move into modes in the next phase; for now
         # they stay here so the existing single-chat UI keeps working.
         "chat": {"provider": "lan", "model": "", "systemPrompt": ""},
@@ -199,6 +217,11 @@ def normalize_settings(raw) -> dict:
         s["searchRegion"] = "en-US"
     if s.get("searchProvider") not in SEARCH_PROVIDERS:
         s["searchProvider"] = "none"
+    try:
+        chars = int(raw.get("maxDocChars") or DEFAULT_DOC_CHARS)
+    except (TypeError, ValueError):
+        chars = DEFAULT_DOC_CHARS
+    s["maxDocChars"] = max(MIN_DOC_CHARS, min(MAX_DOC_CHARS, chars))
     if s["chat"].get("provider") not in ("lan", "claude", "openai"):
         s["chat"]["provider"] = "lan"
     for k in ("model", "systemPrompt"):
@@ -344,9 +367,11 @@ def _known_folders() -> dict:
 
 
 # Attachment text lives in the chat file so a later turn can send it again.
-# The composer caps a message at 30,000 characters; the store enforces it too,
-# so a hand-edited or imported file cannot grow a chat without bound.
-MAX_ATTACH_CHARS = 30_000
+# MAX_ATTACH_CHARS is the default limit (the setting can raise it);
+# HARD_ATTACH_CHARS is the store's own ceiling, so a hand-edited or imported
+# file cannot grow a chat without bound.
+MAX_ATTACH_CHARS = DEFAULT_DOC_CHARS
+HARD_ATTACH_CHARS = MAX_DOC_CHARS
 MAX_IMAGE_CHARS = 6_000_000      # one picture as a data URL (extract.py's cap)
 IMAGE_PREFIXES = ("data:image/jpeg;base64,", "data:image/png;base64,",
                   "data:image/webp;base64,", "data:image/gif;base64,")
@@ -420,7 +445,7 @@ def clean_message(msg):
         body = item.get("text")
         if not isinstance(body, str):
             continue
-        body = body[:MAX_ATTACH_CHARS]
+        body = body[:HARD_ATTACH_CHARS]
         entry = {"name": name, "text": body,
                  "chars": len(body), "tokens": max(1, round(len(body) / 4))}
         if item.get("removed") is True:
@@ -746,6 +771,113 @@ def empty_trash() -> int:
         return len(idx)
 
 
+# ── Migrating a long chat ────────────────────────────────────────────────
+MAX_SUMMARY_CHARS = 60_000
+
+
+def _new_chat_id() -> str:
+    while True:
+        cid = "c" + os.urandom(5).hex()
+        if not (chats_dir() / f"{cid}.json").exists():
+            return cid
+
+
+def _folder_name(mode: dict, base: str) -> str:
+    """`base`, or `base 2`, `base 3`… when the mode already has that name."""
+    names = {str(f.get("name") or "").strip().lower() for f in mode.get("folders") or []}
+    base = (base or "Chat").strip()[:56] or "Chat"
+    if base.lower() not in names:
+        return base
+    for n in range(2, 1000):
+        suffix = f" {n}"
+        cand = base[:60 - len(suffix)] + suffix
+        if cand.lower() not in names:
+            return cand
+    return base[:50] + " " + os.urandom(2).hex()
+
+
+def migrate_chat(chat_id: str, summary: str) -> dict:
+    """Continue a long chat in a fresh one.
+
+    The old chat is filed in a folder — its own when it is not in one yet (a
+    new folder named after the chat, or '<title> 2' if that name is taken) —
+    and 'RE: <title>' is created in the same folder holding the summary the
+    model wrote plus every attachment the old chat carried (text and
+    pictures), minus the ones taken out with the chip's ✕.
+    """
+    if not valid_id(chat_id or ""):
+        raise ValueError("Unknown chat.")
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("The summary is empty.")
+    summary = summary.strip()[:MAX_SUMMARY_CHARS]
+
+    with _lock:
+        chat = read_json(chats_dir() / f"{chat_id}.json", None)
+        if not isinstance(chat, dict):
+            raise ValueError("That chat no longer exists.")
+        modes = load_modes()
+        mode_id = str(chat.get("modeId") or "")
+        mode = next((m for m in modes if m["id"] == mode_id), None)
+        if mode is None:
+            raise ValueError("The chat's mode is gone; restore it first.")
+        title = str(chat.get("title") or "Untitled").strip()[:200] or "Untitled"
+
+        folders = list(mode.get("folders") or [])
+        folder = next((f for f in folders if f.get("id") == chat.get("folderId")), None)
+        made_folder = False
+        if folder is None:
+            if len(folders) >= MAX_FOLDERS:
+                raise ValueError(f"A mode can hold at most {MAX_FOLDERS} folders; "
+                                 "file this chat in one or delete a folder first.")
+            fid = "f" + os.urandom(4).hex()
+            while any(f.get("id") == fid for f in folders):
+                fid = "f" + os.urandom(4).hex()
+            folder = {"id": fid, "name": _folder_name(mode, title), "open": True, "order": []}
+            folders.append(folder)
+            mode["folders"] = folders
+            made_folder = True
+
+        files = []
+        for m in chat.get("messages") or []:
+            if not isinstance(m, dict) or m.get("local"):
+                continue
+            for f in m.get("files") or []:
+                if isinstance(f, dict) and not f.get("removed") and (f.get("text") or f.get("image")):
+                    files.append(copy.deepcopy(f))
+
+        now = int(time.time() * 1000)
+        new_id = _new_chat_id()
+        new_title = ("RE: " + title)[:200]
+        intro = {"role": "user", "summaryOf": chat_id,
+                 "content": f"Summary of the previous chat “{title}” (continued here):\n\n{summary}"}
+        if files:
+            intro["files"] = files
+        intro = clean_message(intro)
+        new_chat = {"id": new_id, "modeId": mode_id, "title": new_title,
+                    "folderId": folder["id"], "createdAt": now, "updatedAt": now,
+                    "messages": [intro]}
+
+        order = [c for c in (folder.get("order") or []) if c not in (chat_id, new_id)]
+        folder["order"] = (order + [chat_id, new_id])[-MAX_ORDER:]
+        write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
+
+        chat["folderId"] = folder["id"]
+        write_json(chats_dir() / f"{chat_id}.json", chat, private=True)
+        write_json(chats_dir() / f"{new_id}.json", new_chat, private=True)
+
+        idx = []
+        for e in chat_index():
+            if e.get("id") == chat_id:
+                e = dict(e, folderId=folder["id"])
+            if e.get("id") != new_id:
+                idx.append(e)
+        idx.append(_entry(new_chat))
+        write_json(index_path(), idx)
+        return {"ok": True, "chatId": new_id, "title": new_title,
+                "folderId": folder["id"], "folderName": folder["name"],
+                "madeFolder": made_folder, "files": len(files)}
+
+
 # ── modes ────────────────────────────────────────────────────────────────
 MODE_PROVIDERS = ("lan", "claude", "openai")
 MAX_MODES = 40
@@ -760,7 +892,7 @@ GETTING_STARTED_ID = "start"
 GETTING_STARTED_CHAT = "start-chat"
 # Bump when the guide's text changes; stored copies older than this are
 # refreshed on launch as long as nobody has talked to them.
-GUIDE_VERSION = 5
+GUIDE_VERSION = 6
 _guide_checked = False
 
 GETTING_STARTED_MESSAGES = (
@@ -835,6 +967,19 @@ GETTING_STARTED_MESSAGES = (
      "**Settings → Trash** lists what was deleted, with **Restore** and **Delete forever**. "
      "Restoring a mode brings back the chats that were deleted with it. Deleting from the "
      "Trash is the one step that cannot be undone, so it asks first."),
+    ("user", "How much of a long PDF can I attach?"),
+    ("assistant",
+     "30,000 characters per message by default — about ten pages — for PDF, Word and text files "
+     "together; a longer document is cut at a page with a note on its chip. **Settings → Chats → "
+     "Most document text per message** raises it, up to 2,000,000 characters. What arrives still "
+     "has to fit the model: the text is resent with every later turn of the chat."),
+    ("user", "What happens when a long chat fills the model's context?"),
+    ("assistant",
+     "Give the mode its **Context window** in the mode editor (the number you started the model "
+     "with; lilchat fills it in when the server reports one). The line under the message box then "
+     "reads “~12,000 tokens in context · 46% of 32,768”. From **85%** a **Migrate chat…** button "
+     "appears: the model writes a one-page summary you can edit, the old chat is filed in a folder, "
+     "and **RE: <title>** starts in the same folder with that summary and the old chat's attachments."),
 )
 
 # Closing callout: rendered as a tinted block with a large "SCROLL TO TOP"
@@ -850,6 +995,7 @@ def getting_started_mode(settings: dict) -> dict:
     provider = chat.get("provider") if chat.get("provider") in MODE_PROVIDERS else "lan"
     return {
         "id": GETTING_STARTED_ID,
+        "contextWindow": 0,
         "name": "Getting Started",
         "icon": "svg:compass",
         "order": 0,
@@ -974,6 +1120,15 @@ def normalize_mode(raw: dict, index: int = 0) -> dict:
         max_tokens = int(raw.get("maxTokens") or 1024)
     except (TypeError, ValueError):
         max_tokens = 1024
+    # The model's context window in tokens; 0 = not set (no meter, no
+    # migrate button). Filled from the server when it reports one.
+    try:
+        context_window = int(raw.get("contextWindow") or 0)
+    except (TypeError, ValueError):
+        context_window = 0
+    if context_window < 1024:
+        context_window = 0
+    context_window = min(10_000_000, context_window)
 
     skills = []
     for item in raw.get("skills") or []:
@@ -1002,6 +1157,9 @@ def normalize_mode(raw: dict, index: int = 0) -> dict:
         "wordLimit": bool(raw.get("wordLimit", True)),
         # Warn in the composer once the conversation passes this many tokens.
         "contextWarn": max(500, min(200000, int(raw.get("contextWarn") or 6000))),
+        # The model's context window (tokens), used for the fill percentage
+        # and the Migrate chat button. 0 = unknown.
+        "contextWindow": context_window,
         # Read the top search result's page (not just the snippet). On by
         # default only for the built-in Search mode, including for installs
         # that predate the option.

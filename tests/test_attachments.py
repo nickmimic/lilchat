@@ -9,10 +9,12 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import PROJECT, check, summary  # noqa: E402
+from harness import PROJECT, check, fresh_data, summary  # noqa: E402
 
 sys.path.insert(0, PROJECT)
+fresh_data("lilchat-attach")
 import attachments  # noqa: E402
+import store  # noqa: E402
 
 root = tempfile.mkdtemp(prefix="lilchat-attach-")
 
@@ -49,8 +51,8 @@ try:
           all(attachments.skip_reason(f) is None for f in tiny), str([attachments.skip_reason(f) for f in tiny]))
     check("hidden files are refused",
           attachments.skip_reason(hidden) == "hidden file", str(attachments.skip_reason(hidden)))
-    check("an oversized file is refused",
-          "200 KB" in (attachments.skip_reason(big) or ""), str(attachments.skip_reason(big)))
+    check("a text file larger than 8 MB is refused",
+          "larger than 8 MB" in (attachments.skip_reason(big) or ""), str(attachments.skip_reason(big)))
 
     got = attachments.gather([md, csv, pdf, big])
     check("gather keeps the text files", [f["name"] for f in got["files"]] == ["notes.md", "data.csv"],
@@ -65,10 +67,32 @@ try:
           len(capped["files"]) == attachments.MAX_FILES, str(len(capped["files"])))
     check("the extras are reported", len(capped["skipped"]) == 5, str(len(capped["skipped"])))
 
+    # A long text file is cut at the limit with a note (like a long PDF) —
+    # not refused — and the limit is the Settings → Chats setting.
     huge = write("huge.txt", "y" * (attachments.MAX_TOTAL_CHARS + 100))
     over = attachments.gather([huge])
-    check("over the total character cap is skipped", not over["files"] and over["skipped"],
-          str(over["skipped"]))
+    hf = (over["files"] or [{}])[0]
+    check("a long text file is cut at the 30,000-character limit, not skipped",
+          len(over["files"]) == 1 and len(hf.get("text") or "") <= attachments.MAX_TOTAL_CHARS + 200
+          and (hf.get("text") or "").endswith("[stopped at the 30,000-character limit]")
+          and (hf.get("meta") or {}).get("truncated") is True, str(over["skipped"])[:120])
+    s = store.load_settings()
+    s["maxDocChars"] = 100_000
+    store.save_settings(s)
+    try:
+        wide = attachments.gather([huge])
+        wf = (wide["files"] or [{}])[0]
+        check("raising the setting lets the whole 30,100-character file through",
+              len(wide["files"]) == 1 and len(wf.get("text") or "") == 30_100
+              and "stopped at" not in (wf.get("text") or ""), str(len(wf.get("text") or "")))
+        over2 = attachments.gather([huge, write("huge2.txt", "z" * 80_000)])
+        check("the raised limit is still a per-message total (30,100 + 80,000 > 100,000)",
+              len(over2["files"]) == 1 and over2["skipped"] and "100,000" in over2["skipped"][0]["reason"],
+              str(over2["skipped"])[:160])
+    finally:
+        s = store.load_settings()
+        s["maxDocChars"] = 30_000
+        store.save_settings(s)
 
     # folders: three levels deep, skipping build and dependency folders
     tree = os.path.join(root, "project")

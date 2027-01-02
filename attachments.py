@@ -21,14 +21,24 @@ import threading
 
 import extract
 
-MAX_FILE_BYTES = 200_000        # one text file
+MAX_FILE_BYTES = 8_000_000      # one text file (read up to here, then cut to the limit)
 MAX_DOC_BYTES = 20_000_000      # one PDF / Word file (raw bytes)
 MAX_IMAGE_FILE_BYTES = 25_000_000   # one picture before re-encoding
 MAX_FILES = 20                  # per message
 MAX_IMAGES = 8                  # pictures per message (including PDF pages)
 MAX_IMAGE_TOTAL_CHARS = 12_000_000  # all image data URLs of one message
-MAX_TOTAL_CHARS = 30_000        # per message, all text files together
+MAX_TOTAL_CHARS = 30_000        # default per message; the setting can raise it
 MAX_FOLDER_DEPTH = 3            # folders are reviewed three levels deep
+
+
+def doc_char_limit() -> int:
+    """The character limit for one message's document text: the setting
+    (Settings → Chats → Most document text per message), 30,000 by default."""
+    try:
+        import store
+        return max(1, int(store.max_doc_chars()))
+    except Exception:                    # no data dir yet, e.g. an import in tests
+        return MAX_TOTAL_CHARS
 
 TEXT_EXTS = {
     ".md", ".markdown", ".txt", ".text", ".rst", ".org",
@@ -101,38 +111,45 @@ def skip_reason(path: str, size: int | None = None) -> str | None:
         except OSError as e:
             return f"cannot read it ({e.strerror or e})"
     if size > MAX_FILE_BYTES:
-        return f"larger than {MAX_FILE_BYTES // 1000} KB"
+        return f"larger than {MAX_FILE_BYTES // 1_000_000} MB"
     if size == 0:
         return "empty file"
     return None
 
 
-def _read_text(path: str) -> tuple[dict | None, str | None]:
+def _read_text(path: str, limit: int | None = None) -> tuple[dict | None, str | None]:
+    limit = limit or doc_char_limit()
     try:
         with open(path, "rb") as f:
             raw = f.read(MAX_FILE_BYTES + 1)
     except OSError as e:
         return None, f"cannot read it ({e.strerror or e})"
     if len(raw) > MAX_FILE_BYTES:
-        return None, f"larger than {MAX_FILE_BYTES // 1000} KB"
+        return None, f"larger than {MAX_FILE_BYTES // 1_000_000} MB"
     text = raw.decode("utf-8", errors="ignore").replace("\r\n", "\n")
     if "\x00" in text:
         return None, "looks binary"
+    truncated = len(text) > limit
+    if truncated:
+        note = f"\n\n[stopped at the {limit:,}-character limit]"
+        text = text[:limit - len(note)] + note
     return {
         "name": os.path.basename(path),
         "path": path,
         "chars": len(text),
         "tokens": max(1, round(len(text) / 4)),
         "text": text,
+        **({"meta": {"truncated": True}} if truncated else {}),
     }, None
 
 
-def read_item(path: str, max_chars: int = MAX_TOTAL_CHARS):
+def read_item(path: str, max_chars: int | None = None):
     """(item, None) or (None, reason). Never raises.
 
     An item is a text attachment, an image attachment, or a pending OCR
     marker ({"needsOcr": True, "pages": N, ...}) for a scanned PDF.
     """
+    max_chars = max_chars or doc_char_limit()
     reason = skip_reason(path)
     if reason:
         return None, reason
@@ -154,7 +171,7 @@ def read_item(path: str, max_chars: int = MAX_TOTAL_CHARS):
         # never written into a chat (the page saves only text and meta).
         item["path"] = path
         return item, None
-    return _read_text(path)
+    return _read_text(path, limit=max_chars)
 
 
 def _empty_result() -> dict:
@@ -181,7 +198,10 @@ def _account(result: dict, item: dict, max_chars: int, counts: dict) -> None:
     if len(result["files"]) >= MAX_FILES:
         result["skipped"].append({"name": item["name"], "reason": f"only {MAX_FILES} files at a time"})
         return
-    if result["chars"] + item["chars"] > max_chars:
+    # A document cut at the limit carries a one-line note in its text, so it
+    # can run a few dozen characters past max_chars; that is still "at the limit".
+    headroom = 200 if (item.get("meta") or {}).get("truncated") else 0
+    if result["chars"] + item["chars"] > max_chars + headroom:
         result["skipped"].append({"name": item["name"],
                                   "reason": f"over the {max_chars:,} character limit for one message"})
         return
@@ -191,8 +211,9 @@ def _account(result: dict, item: dict, max_chars: int, counts: dict) -> None:
 
 
 def gather(paths: list[str], max_files: int = MAX_FILES,
-           max_chars: int = MAX_TOTAL_CHARS) -> dict:
+           max_chars: int | None = None) -> dict:
     """Turn a picker selection into attachments, pending scans and skips."""
+    max_chars = max_chars or doc_char_limit()
     result = _empty_result()
     counts = {"images": 0, "image_chars": 0}
     for path in paths or []:
@@ -209,8 +230,9 @@ def gather(paths: list[str], max_files: int = MAX_FILES,
 
 
 def read_named(name: str, data: bytes | None = None, path: str | None = None,
-               max_chars: int = MAX_TOTAL_CHARS) -> dict:
+               max_chars: int | None = None) -> dict:
     """Extract one document the browser posted (or a path), as a gather() result."""
+    max_chars = max_chars or doc_char_limit()
     result = _empty_result()
     base = os.path.basename(name or "")
     ext = _ext(base)
@@ -309,7 +331,7 @@ def read_ocr(path: str | None = None, data: bytes | None = None,
     def run():
         total = extract.pdf_page_count(path=path, data=data)
         ocr_start(name, total)
-        return extract.ocr_pdf(path=path, data=data, name=name,
+        return extract.ocr_pdf(path=path, data=data, name=name, limit=doc_char_limit(),
                                progress=lambda done, _total: ocr_step(done))
 
     return _ocr_result(name, run)

@@ -8,7 +8,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 
 ## Download
 
-**[Latest release](https://github.com/nickmimic/lilchat/releases/latest)**, or the file directly: [lilchat-0.2.0-arm64.dmg](https://github.com/nickmimic/lilchat/releases/download/v0.2.0/lilchat-0.2.0-arm64.dmg)
+**[Latest release](https://github.com/nickmimic/lilchat/releases/latest)**, or the file directly: [lilchat-0.3.0-arm64.dmg](https://github.com/nickmimic/lilchat/releases/download/v0.3.0/lilchat-0.3.0-arm64.dmg)
 
 - Requires Apple Silicon (arm64) and macOS 11 or later. There is no Intel build.
 - Open source under AGPL-3.0-or-later. Search is bundled (SearXNG, also AGPL-3.0-or-later).
@@ -47,6 +47,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 - **Stop and Continue.** Stop (or Escape) halts the reply and tells the server to close the connection to your model. A truncated or stopped reply has a **Continue** button.
 - **Claude and OpenAI (optional).** Add an API key in Settings and pick that provider per mode. Keys stay on the server and are never sent to the page.
 - **Trash.** Deleting a chat, a folder or a mode asks first and only moves it to **Settings → Trash**; nothing is removed until you press **Delete forever** or **Empty Trash…** there, which warns that it cannot be undone. Restoring a mode brings back the chats that were deleted with it.
+- **Long documents and the context window.** **Settings → Chats → Most document text per message** sets how much PDF, Word and text one message may carry (30,000 characters by default, up to 2,000,000; longer documents are cut at a page boundary with a note on the chip). Give a mode its model's **Context window** (the editor fills it in when the server reports one; mlx-lm does not, so type the number you started it with) and the line under the message box shows the estimated fill, e.g. “~3,400 tokens in context · 88% of 5,000”. From **85%** a **Migrate chat…** button appears: the model writes a one-page summary to edit and confirm, the old chat is filed in a folder named after it, and **RE: <title>** starts in that folder with the summary and the old chat's attachments.
 - **Chats in and out.** Export uses a Save dialog. Import accepts a lilchat export or a Claude.ai `conversations.json`, and asks which mode to file the chats under.
 
 ## Where things are stored

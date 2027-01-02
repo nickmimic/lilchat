@@ -303,9 +303,21 @@ try:
     msgs = kept.get("messages", [])
     f0 = (msgs[0].get("files") or [{}])[0]
     check("the file text is kept in the chat file", f0.get("text", "").startswith("pear\n"), str(f0)[:80])
-    check("the text is capped at 30,000 characters", len(f0.get("text") or "") == 30000,
-          str(len(f0.get("text") or "")))
-    check("its token count matches the kept text", f0.get("tokens") == 7500, str(f0.get("tokens")))
+    # The per-message limit is a setting now (30,000 by default, up to
+    # 2,000,000); the store keeps its hard ceiling for hand-edited files.
+    check("a 50,000-character attachment is kept whole (ceiling is 2,000,000)",
+          len(f0.get("text") or "") == 50000, str(len(f0.get("text") or "")))
+    check("its token count matches the kept text", f0.get("tokens") == 12500, str(f0.get("tokens")))
+    huge_chat = {"id": "hugechat", "modeId": "casual", "title": "Huge",
+                 "messages": [{"role": "user", "content": "x",
+                               "files": [{"name": "huge.md", "text": "q" * (store.HARD_ATTACH_CHARS + 500)}]}]}
+    st, body, _ = put(PORT, "/api/chats/hugechat", huge_chat)
+    st, kept_huge = get("/api/chats/hugechat")
+    hf0 = ((kept_huge.get("messages") or [{}])[0].get("files") or [{}])[0]
+    check("the store still caps a file at its hard ceiling (2,000,000 characters)",
+          st == 200 and len(hf0.get("text") or "") == store.HARD_ATTACH_CHARS,
+          str(len(hf0.get("text") or "")))
+    delete(PORT, "/api/chats/hugechat")
     f1 = (msgs[2].get("files") or [])
     check("a 'removed' flag survives the round trip",
           len(f1) == 1 and f1[0].get("removed") is True, str(f1))

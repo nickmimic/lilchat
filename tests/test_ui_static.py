@@ -83,8 +83,9 @@ check("chips can be turned off and back on", "chip-toggle" in html
 check("the meter counts attached file text", "fileTokens(f)" in html
       and "f.removed ? 0 : fileTokens(f)" in html)
 store_src = open(os.path.join(PROJECT, "store.py"), encoding="utf-8").read()
-check("the store caps attachment text per message",
-      "MAX_ATTACH_CHARS = 30_000" in store_src and "clean_message" in store_src)
+check("the store keeps a hard ceiling for attachment text per file",
+      "HARD_ATTACH_CHARS = MAX_DOC_CHARS" in store_src and "MAX_ATTACH_CHARS = DEFAULT_DOC_CHARS" in store_src
+      and "clean_message" in store_src)
 check("it applies to saves, deletes, restores and imports",
       proxy_src.count("slow_ms()") >= 3, str(proxy_src.count("slow_ms()")))
 
@@ -212,6 +213,54 @@ check("the guide tells people where deleted things go",
       "Settings → Trash" in store_src)
 check("deleting a chat posts a plain DELETE, nothing is purged from the page",
       "permanent" not in dc.lower() and "purge" not in dc.lower())
+
+# ── 0.3.0: document-text setting, context meter, Migrate chat ────────────
+check("Settings → Chats has the 'Most document text per message' setting",
+      'id="s-maxchars"' in html and "Most document text per message" in html
+      and "maxDocChars" in html and "maxDocChars" in proxy_src
+      and "DEFAULT_DOC_CHARS = 30_000" in store_src and "MAX_DOC_CHARS = 2_000_000" in store_src)
+check("the server validates the setting and stores it",
+      "maxDocChars must be between" in proxy_src and 'raw.get("maxDocChars")' in store_src
+      and "def max_doc_chars" in store_src)
+check("the page's attachment limits follow the setting, not fixed 30,000s",
+      "function docCharLimit" in html and "function syncDocLimits" in html
+      and "let MAX_FILE_TEXT = 30_000" in html and "MAX_FILE_TEXT = 30000" not in html.replace("_", "")
+      and "docCharLimit().toLocaleString()}-character limit" in html
+      and "let ATTACH_MAX_CHARS = 30_000" in html)
+check("the extractor, picker bridge and browser route all take the setting's limit",
+      "limit=doc_char_limit()" in open(os.path.join(PROJECT, "attachments.py"), encoding="utf-8").read()
+      and "def doc_char_limit" in open(os.path.join(PROJECT, "attachments.py"), encoding="utf-8").read())
+check("the mode editor has a Context window field and fills it from the server when reported",
+      'id="e-context"' in html and 'id="e-context-hint"' in html and "function paintContextHint" in html
+      and "modelContext = data.context || {}" in html and "syncDetectedContext" in html)
+check("context windows are detected best-effort from vLLM, LM Studio and llama.cpp, never invented",
+      "def _detect_context" in proxy_src and '"/api/v0/models"' in proxy_src and '"/props"' in proxy_src
+      and '"max_model_len"' in proxy_src and "provider == \"lan\"" in proxy_src)
+check("modes keep the context window (0 = unset)",
+      '"contextWindow": context_window' in store_src and '"contextWindow": 0' in store_src)
+check("the token estimate is script-aware (CJK ~1 token a character, other text ~4 characters)",
+      "function estimateTokens" in html and "0x2E80" in html and "wide + (total - wide) / 4" in html
+      and "estimateTokens(f.text)" in html)
+check("the meter shows the fill of the mode's window and the Migrate bar appears at 85%",
+      "MIGRATE_AT = 85" in html and 'id="migrate-bar"' in html and 'id="migrate-btn"' in html
+      and "function contextFill" in html and "% of ${fill.window.toLocaleString()}" in html)
+check("Migrate chat asks the model for a one-page summary, shows it editable, then posts it",
+      "async function writeChatSummary" in html and "SUMMARY_SYSTEM" in html
+      and "Summary before migrating" in html and 'id="dlg-summary"' in html and "summary-edit" in html
+      and "/migrate`" in html and "async function askSummary" in html)
+check("an over-window chat is summarised in passes, folding earlier summaries in",
+      "Summary of the earlier part of this conversation" in html and "async function compress(list, depth)" in html)
+check("askDialog reads textareas too, so the edited summary is what gets sent",
+      "querySelectorAll('select,input,textarea')" in html)
+check("store.migrate_chat files the old chat, numbers clashing folder names and reuses a folder",
+      "def migrate_chat" in store_src and "def _folder_name" in store_src and '"madeFolder"' in store_src
+      and '("RE: " + title)' in store_src and 'for n in range(2, 1000)' in store_src
+      and 'folder = next((f for f in folders if f.get("id") == chat.get("folderId")), None)' in store_src)
+check("the server exposes POST /api/chats/<id>/migrate behind the write guard",
+      'parsed.path.endswith("/migrate")' in proxy_src and "def migrate_chat" in proxy_src
+      and "store.migrate_chat(chat_id, summary)" in proxy_src)
+check("the guide covers the document-text setting and Migrate chat",
+      "Most document text per message" in store_src and "Migrate chat…" in store_src)
 
 # ── no stray test hooks in the shipped page ──────────────────────────────
 check("page has no leftover debug endpoints",

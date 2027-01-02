@@ -710,6 +710,27 @@ body {
   min-height: 14px;
 }
 #context-meter.warn { color: var(--danger); }
+#context-meter.over { color: var(--danger); font-weight: 600; }
+#migrate-bar { display: inline-flex; align-items: center; gap: 8px; margin-left: 10px; }
+#migrate-bar[hidden] { display: none; }
+#migrate-text { color: var(--danger); }
+#migrate-btn { padding: 3px 10px; font-size: 12px; }
+#dialog:has(.summary-edit) { width: min(660px, calc(100vw - 40px)); }
+.summary-edit {
+  width: 100%;
+  min-height: 220px;
+  max-height: 46vh;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
 
 /* Chips under a sent message, aligned with the bubble column. */
 .msg-row.user .attach-chips.sent {
@@ -1572,6 +1593,11 @@ body {
     </div>
     <div class="context-line">
       <span id="context-meter"></span>
+      <span id="migrate-bar" hidden>
+        <span id="migrate-text"></span>
+        <button id="migrate-btn" class="small-btn" type="button"
+                title="File this chat in a folder and continue in a new chat with a summary">Migrate chat…</button>
+      </span>
       <span id="attach-note"></span>
     </div>
     <input type="file" id="attach-input" multiple hidden
@@ -1631,6 +1657,12 @@ body {
           <label class="field-label" title="Warn when the conversation plus attachments passes this">Context warn</label>
           <input type="number" id="e-contextwarn" min="500" max="200000" step="500">
         </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Context window (tokens)</label>
+        <input type="number" id="e-context" min="0" max="10000000" step="1024" placeholder="e.g. 131072">
+        <span class="field-hint" id="e-context-hint"></span>
       </div>
 
       <div class="field">
@@ -1804,6 +1836,16 @@ body {
 
     <div class="field-group">
       <div class="modal-section-title">Chats</div>
+      <div class="field">
+        <label class="field-label">Most document text per message</label>
+        <div class="key-row">
+          <input type="number" id="s-maxchars" min="5000" max="2000000" step="5000">
+          <span class="field-hint" id="hint-maxchars"></span>
+        </div>
+        <span class="field-hint">Characters of PDF, Word and text attachments sent with one message; longer documents
+          are cut at the limit with a note on the chip. Raising it lets whole documents in, but everything here must
+          fit the model's context window — and every later turn sends it again.</span>
+      </div>
       <div class="btn-row">
         <button class="small-btn" id="export-chats">Export all chats</button>
         <button class="small-btn" id="import-chats">Import chats…</button>
@@ -2332,6 +2374,9 @@ let modelOffer = null;         // {modeId, models, error} for the banner
 let modelCheckBusy = false;
 // Model ids the server itself said can see images (most servers don't say).
 let modelVision = {};
+// Model ids the server reported a context window for (vLLM, LM Studio,
+// llama.cpp's /props); mlx-lm and most others say nothing.
+let modelContext = {};
 
 async function checkModelChoice() {
   if (modelCheckBusy) return;
@@ -2353,6 +2398,7 @@ async function checkModelChoice() {
   }
   const models = data.models || [];
   modelVision = data.vision || {};
+  modelContext = data.context || {};
   if (models.length === 1) {
     const ok = await persistModels(empty.map(m => m.id), models[0], modelVision[models[0]]);
     clientLog('model-check', `1 model detected (${models[0]}) → saved to ${empty.length} mode(s)`
@@ -3995,9 +4041,22 @@ async function streamSSE(resp, onChunk, extract) {
 // Files are read only after a picker returns them: the native dialog in the
 // app, or the browser's own file input on a LAN client. Nothing is sent until
 // you press Send, and nothing is ever read from a path you did not choose.
-const ATTACH_MAX_BYTES = 200_000;
+const ATTACH_MAX_BYTES = 8_000_000;      // a text file read in the page, then cut to the limit
 const ATTACH_MAX_FILES = 20;
-const ATTACH_MAX_CHARS = 30_000;
+// These two follow Settings → Chats → Most document text per message
+// (settings.maxDocChars); 30,000 until the settings arrive.
+let ATTACH_MAX_CHARS = 30_000;
+let MAX_FILE_TEXT = 30_000;
+
+function docCharLimit() {
+  const n = Number(settings && settings.maxDocChars);
+  return Number.isFinite(n) && n >= 1000 ? n : 30_000;
+}
+
+function syncDocLimits() {
+  ATTACH_MAX_CHARS = docCharLimit();
+  MAX_FILE_TEXT = ATTACH_MAX_CHARS;
+}
 const ATTACH_MAX_IMAGES = 8;
 const ATTACH_MAX_IMAGE_CHARS = 12_000_000;
 const OCR_ASK_PAGES = 10;          // more pages than this: say how long, then ask
@@ -4055,7 +4114,7 @@ function attachSkipReason(name, size, relPath = '') {
   }
   if (ATTACH_BINARY.has(ext)) return `${ext} files are not supported yet`;
   if (!ATTACH_EXTS.has(ext)) return 'not a text file';
-  if (size > ATTACH_MAX_BYTES) return `larger than ${ATTACH_MAX_BYTES / 1000} KB`;
+  if (size > ATTACH_MAX_BYTES) return `larger than ${ATTACH_MAX_BYTES / 1_000_000} MB`;
   if (!size) return 'empty file';
   return null;
 }
@@ -4130,7 +4189,8 @@ function pendingChars(file) {
 
 function pendingTokens(file) {
   if (file.image) return file.tokens || 0;
-  return Math.max(1, Math.round(pendingChars(file) / 4));
+  const f = { ...file, text: file.lineNumbers ? applyLineNumbers(file.text) : file.text };
+  return Math.max(1, estimateTokens(f.text));
 }
 
 function renderAttachChips() {
@@ -4391,8 +4451,16 @@ async function readFallback(input, withPaths) {
         if (item) read.push(item);
         else skipped.push({ name, reason: 'could not be read as an image' });
       } else {
-        const text = (await file.text()).replace(/\r\n/g, '\n');
-        read.push({ name, text, chars: text.length, tokens: Math.max(1, Math.round(text.length / 4)) });
+        let text = (await file.text()).replace(/\r\n/g, '\n');
+        let cut = false;
+        const lim = docCharLimit();
+        if (text.length > lim) {
+          const note = `\n\n[stopped at the ${lim.toLocaleString()}-character limit]`;
+          text = text.slice(0, lim - note.length) + note;
+          cut = true;
+        }
+        read.push({ name, text, chars: text.length, tokens: estimateTokens(text),
+                    ...(cut ? { meta: { truncated: true } } : {}) });
       }
     } catch (e) {
       skipped.push({ name, reason: String((e && e.message) || 'could not be read') });
@@ -4512,7 +4580,7 @@ function reviewFolder(found) {
 
 // A file's text travels with the message that carried it, so every later
 // request in the chat can include it exactly as it was first sent.
-const MAX_FILE_TEXT = 30000;        // per file, the same cap the server keeps
+// MAX_FILE_TEXT is the per-file cap, synced from the setting (see docCharLimit).
 
 function filesOf(m) {
   if (!m) return [];
@@ -4529,7 +4597,7 @@ function filesBlock(m) {
 }
 
 function fileTokens(f) {
-  if (f && typeof f.text === 'string') return Math.max(1, Math.round(f.text.length / 4));
+  if (f && typeof f.text === 'string') return Math.max(1, estimateTokens(f.text));
   return f && f.tokens ? f.tokens : 0;
 }
 
@@ -4616,7 +4684,7 @@ function makeFileChip(f, owner) {
   if (m.tables) tags.push([m.tables === 1 ? '1 table' : `${m.tables} tables`, 'Tables were converted to Markdown']);
   if (m.images && picsSent) tags.push(['img sent', 'The document’s pictures were sent to the model as images']);
   else if (m.images) tags.push([`${m.images} img not shown`, `${m.images} picture${m.images === 1 ? ' was' : 's were'} left out of the text`]);
-  if (m.truncated) tags.push(['cut', 'Stopped at the 30,000-character limit']);
+  if (m.truncated) tags.push(['cut', `Stopped at the ${docCharLimit().toLocaleString()}-character limit`]);
   if (f.lineNumbers) tags.push(['lines', 'Sent with line numbers ("1: ", "2: "…)']);
   for (const [text, title] of tags) {
     const tag = document.createElement('span');
@@ -4667,30 +4735,115 @@ function makeFileChip(f, owner) {
   return chip;
 }
 
+// Rough token estimate for text. English prose runs ~4 characters a token;
+// Chinese, Japanese and Korean ~1 character a token (so ÷4 would undercount
+// them about fourfold); digits and code are denser than prose. Good for a
+// fill percentage and a warning, not a tokenizer — the model counts for real.
+function estimateTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  let wide = 0, total = 0;
+  for (const ch of s) {
+    total++;
+    const c = ch.codePointAt(0);
+    if ((c >= 0x2E80 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF)
+        || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x2FA1F)) wide++;
+  }
+  return Math.max(1, Math.round(wide + (total - wide) / 4));
+}
+
+function contentTokens(content) {
+  if (typeof content === 'string') return estimateTokens(content);
+  if (!Array.isArray(content)) return 0;
+  return content.reduce((n, p) => n + (p && p.type === 'text' ? estimateTokens(p.text)
+    : p && p.type === 'image_url' ? 1000 : 0), 0);
+}
+
+// The conversation as it goes to the model: local notes dropped, each turn
+// carrying its attachments again, same-role neighbours merged.
+function historyForRequest(chat, mode) {
+  const msgs = (chat.messages || [])
+    .filter(m => !m.local)
+    .map(m => ({ role: m.role, content: messageContent(m, String(m.content || '') + filesBlock(m), !!(mode && mode.vision)) }));
+  for (let i = msgs.length - 1; i > 0; i--) {
+    if (msgs[i].role === msgs[i - 1].role) {
+      msgs[i - 1].content = mergeContent(msgs[i - 1].content, msgs[i].content);
+      msgs.splice(i, 1);
+    }
+  }
+  return msgs;
+}
+
 function contextTokens() {
   const chat = activeChatId ? chats[activeChatId] : null;
   if (!chat) return 0;
   return chat.messages.reduce((n, m) => {
     if (m.local) return n;
     const files = filesOf(m).reduce((k, f) => k + (f.removed ? 0 : fileTokens(f)), 0);
-    return n + Math.round(String(m.content || '').length / 4) + files;
+    return n + estimateTokens(m.content) + files;
   }, 0);
+}
+
+// Migrate chat… appears at this share of the mode's context window and stays
+// until the chat is migrated; 85% leaves room for a few more turns and for
+// the summary the model has to write.
+const MIGRATE_AT = 85;
+
+// How full the context is: conversation + pending attachments + the mode's
+// system text + room for a reply of maxTokens. Without a Context window in
+// the mode there is no percentage (window 0).
+function contextFill() {
+  const mode = activeMode();
+  const chat = activeChatId ? chats[activeChatId] : null;
+  const tokens = (chat ? contextTokens() : 0)
+                 + pendingAttachments.reduce((n, a) => n + pendingTokens(a), 0);
+  const win = Number(mode && mode.contextWindow) || 0;
+  if (!win) return { tokens, window: 0, pct: null, room: 0, reserve: 0 };
+  const reserve = (Number(mode.maxTokens) || 1024);
+  const room = tokens + estimateTokens(systemText(mode)) + reserve;
+  return { tokens, window: win, pct: Math.max(0, Math.round(room / win * 100)), room, reserve };
 }
 
 function renderContextMeter() {
   const el = $('context-meter');
   if (!el) return;
   const chat = activeChatId ? chats[activeChatId] : null;
-  if (!chat && !pendingAttachments.length) { el.textContent = ''; el.className = ''; return; }
   const mode = activeMode();
+  const bar = $('migrate-bar');
+  if (!chat && !pendingAttachments.length) {
+    el.textContent = ''; el.className = '';
+    if (bar) bar.hidden = true;
+    return;
+  }
   const warnAt = (mode && mode.contextWarn) || 6000;
-  const tokens = (chat ? contextTokens() : 0)
-                + pendingAttachments.reduce((n, a) => n + pendingTokens(a), 0);
-  el.textContent = `~${tokens.toLocaleString()} tokens in context`;
-  el.className = tokens > warnAt ? 'warn' : '';
-  el.title = tokens > warnAt
-    ? `Past this mode's ${warnAt.toLocaleString()}-token warning: long prompts slow local models.`
-    : `This mode warns past ${warnAt.toLocaleString()} tokens.`;
+  const fill = contextFill();
+  const near = fill.window && fill.pct >= MIGRATE_AT;
+  const over = fill.window && fill.pct >= 100;
+  el.textContent = `~${fill.tokens.toLocaleString()} tokens in context`
+    + (fill.window ? ` · ${fill.pct}% of ${fill.window.toLocaleString()}` : '');
+  el.className = over ? 'over' : (near || fill.tokens > warnAt) ? 'warn' : '';
+  el.title = fill.window
+    ? `Estimated use of the mode's ${fill.window.toLocaleString()}-token context window: the conversation, its `
+      + `attachments, the system text and room for a ${fill.reserve.toLocaleString()}-token reply. An estimate — `
+      + `English is counted at ~4 characters a token, Chinese and Japanese at ~1.`
+      + (near ? ' From 85% on, Migrate chat… files this chat and continues it in a new one with a summary.' : '')
+    : `This mode warns past ${warnAt.toLocaleString()} tokens. Set a Context window in the mode`
+      + ` editor to see a fill percentage and the Migrate chat button.`;
+
+  if (bar) {
+    const canMigrate = !!near && !!chat && (chat.messages || []).some(m => m.role === 'user' && !m.local);
+    bar.hidden = !canMigrate;
+    if (canMigrate) {
+      const pct = $('migrate-text');
+      if (!migrateBusy) {
+        pct.textContent = over
+          ? `Context is full (${fill.pct}% of ${fill.window.toLocaleString()}) —`
+          : `Context is ${fill.pct}% full —`;
+        $('migrate-btn').textContent = 'Migrate chat…';
+        $('migrate-btn').disabled = false;
+      }
+    }
+  }
 }
 
 // ── Send / stop ───────────────────────────────────────────────────────────
@@ -4995,10 +5148,118 @@ async function send(textOverride) {
   renderContextMeter();
 }
 
+// ── Migrate chat ──────────────────────────────────────────────────────────
+// A long chat approaches the model's context window: file it in a folder,
+// ask the model for a one-page summary, and start "RE: <title>" in the same
+// folder with that summary and the old chat's attachments. Nothing is deleted.
+let migrateBusy = false;
+
+const SUMMARY_SYSTEM = [
+  'You compress a chat so it can continue in a new chat.',
+  'Write a summary of about one page — roughly 350 to 500 words, never more than 700 — of the conversation that follows.',
+  'Cover: what the user is working on and their goal; each document or file involved, by name; the key facts,',
+  'answers and conclusions; decisions made and preferences the user stated; and open questions.',
+  'Do not add anything that is not in the conversation, and do not answer its last question — only summarise.',
+  'Reply with the summary alone, in plain prose or short bullet points.',
+].join(' ');
+
+function summaryMode(mode) {
+  const maxTokens = Math.max(600, Math.min(1600, Number(mode.maxTokens) || 1024));
+  return { ...mode, maxTokens, systemPrompt: SUMMARY_SYSTEM, skills: [], search: false,
+           thinking: false, wordLimit: false, tellDate: false, vision: false, readTop: false };
+}
+
+async function askSummary(mode, messages, signal) {
+  const sm = summaryMode(mode);
+  let text = '';
+  const onChunk = c => { text += c; };
+  if (sm.provider === 'claude') await callClaude(sm, toClaudeMessages(messages), onChunk, signal);
+  else if (sm.provider === 'openai') await callOpenAICompat(sm, messages, onChunk, '/proxy/openai/v1/chat/completions', signal);
+  else await callOpenAICompat(sm, messages, onChunk, '/v1/chat/completions', signal);
+  return text.trim();
+}
+
+// One request when the whole history plus the summary fits the window; when
+// it does not (a chat already past the window), summarise in halves and fold
+// each summary into the next half until it fits.
+async function writeChatSummary(chat, mode, signal) {
+  const history = historyForRequest(chat, { ...mode, vision: false });
+  if (!history.some(m => m.role === 'user')) throw new Error('there is nothing to summarise yet');
+  const sm = summaryMode(mode);
+  const overhead = estimateTokens(SUMMARY_SYSTEM) + 48 + sm.maxTokens;
+  const win = Number(mode.contextWindow) || 0;
+
+  async function compress(list, depth) {
+    const need = list.reduce((n, m) => n + contentTokens(m.content) + 8, 0) + overhead;
+    if (!win || need <= win || depth > 6 || list.length < 2) {
+      return await askSummary(mode, list, signal);
+    }
+    const mid = Math.ceil(list.length / 2);
+    const part = await compress(list.slice(0, mid), depth + 1);
+    const merged = [{ role: 'user', content: `[Summary of the earlier part of this conversation]\n\n${part}` },
+                    ...list.slice(mid)];
+    if (merged.length > 1 && merged[1].role === 'user') {
+      merged[0] = { role: 'user', content: mergeContent(merged[0].content, merged[1].content) };
+      merged.splice(1, 1);
+    }
+    return await compress(merged, depth + 1);
+  }
+  return await compress(history, 0);
+}
+
+async function migrateChat() {
+  if (migrateBusy) return;
+  const chat = activeChatId ? chats[activeChatId] : null;
+  const mode = activeMode();
+  if (!chat || !mode) return;
+  if (!(chat.messages || []).some(m => m.role === 'user' && !m.local)) {
+    return appendStatus('Nothing to migrate yet.', true);
+  }
+  const btn = $('migrate-btn');
+  const label = $('migrate-text');
+  migrateBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Summarising…'; }
+  if (label) label.textContent = 'Asking the model for a summary of this chat…';
+  const ctl = new AbortController();
+  try {
+    const summary = await writeChatSummary(chat, mode, ctl.signal);
+    if (!summary.trim()) throw new Error('the model returned an empty summary');
+    const title = chat.title || 'Untitled';
+    const res = await askDialog({
+      title: 'Summary before migrating',
+      bodyHTML: `<p class="field-hint">This summary, and the attachments of <strong>${escHtml(title)}</strong>, go into
+                 a new chat <strong>RE: ${escHtml(title)}</strong> in the same folder. Edit the summary if anything is
+                 wrong; the old chat stays in the folder unchanged.</p>
+                 <textarea id="dlg-summary" class="summary-edit" rows="12" spellcheck="false">${escHtml(summary)}</textarea>`,
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: 'Migrate chat', value: 'migrate', primary: true },
+      ],
+    });
+    if (!res || res.action !== 'migrate') return;
+    const text = String(res.form['dlg-summary'] || '').trim();
+    if (!text) return appendStatus('The summary is empty — nothing was migrated.', true);
+    const done = await apiWrite(`/api/chats/${encodeURIComponent(chat.id)}/migrate`, 'POST', { summary: text });
+    modes = (await apiGet('/api/modes')).modes;
+    chatIndex = (await apiGet('/api/chats')).chats;
+    renderRail();
+    renderChatList();
+    await openChat(done.chatId);
+    mark('migrated');
+  } catch (e) {
+    if (!(e && e.name === 'AbortError')) {
+      appendStatus('Could not migrate the chat: ' + String((e && e.message) || e), true);
+    }
+  } finally {
+    migrateBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Migrate chat…'; }
+    renderContextMeter();
+  }
+}
+
 // ── Mode editor ───────────────────────────────────────────────────────────
-// Rough token estimate: English text averages ~4 characters per token. Good
-// enough to warn before a prompt gets expensive on a local model.
-const estTokens = text => Math.round(String(text || '').length / 4);
+// The mode editor's size estimate shares the estimator above.
+const estTokens = text => estimateTokens(text);
 const SKILL_WARN_TOKENS = 2000;
 const MAX_SKILL_CHARS = 200000;      // same cap the server enforces
 
@@ -5101,6 +5362,7 @@ async function loadModels(provider, current) {
   modelsReady = true;
 
   modelVision = data.vision || {};
+  modelContext = data.context || {};
   const models = data.models || [];
   if (!models.length) {
     showManualModel(true);
@@ -5142,6 +5404,7 @@ async function loadModels(provider, current) {
   if (current && models.includes(current)) {
     sel.value = current;
     paintVisionHint(current);
+    syncDetectedContext(false);
   } else if (!current && models.length === 1) {
     // One model on offer: take it, and save it to the mode straight away.
     sel.value = models[0];
@@ -5150,9 +5413,37 @@ async function loadModels(provider, current) {
       persistModels([editorDraft.id], models[0], modelVision[models[0]]);
       suggestVision();
     }
+    syncDetectedContext(true);
   } else {
     sel.value = '';
+    paintContextHint('');
   }
+}
+
+// What we know about the model's context window: the server's word or
+// nothing. Detected values fill the field; the hint says where it came from.
+function paintContextHint(model) {
+  const el = $('e-context-hint');
+  if (!el) return;
+  const known = model ? Number(modelContext[model]) || 0 : 0;
+  if (known) {
+    el.textContent = `The model server reports ${known.toLocaleString()} tokens for this model — filled in above.
+      Change it if this mode's model runs with a different context.`;
+  } else if (model) {
+    el.textContent = 'The model server does not report a context window (mlx-lm and most local servers do not), so enter '
+      + 'the one you started the model with. From 85% of it the chat offers Migrate chat…; blank turns the meter and '
+      + 'the button off.';
+  } else {
+    el.textContent = 'Tokens the model can hold at once: the conversation, attachments, system text and its reply. '
+      + 'Leave blank to turn the fill meter and Migrate chat… off.';
+  }
+}
+
+function syncDetectedContext(force) {
+  const model = currentEditorModel();
+  paintContextHint(model);
+  const known = model ? Number(modelContext[model]) || 0 : 0;
+  if (known && (force || !$('e-context').value)) $('e-context').value = known;
 }
 
 function updateThinkingVisibility() {
@@ -5166,7 +5457,7 @@ function openEditor(modeId) {
   const src = modeId
     ? modeById(modeId)
     : { id: '', name: '', icon: '💬', provider: 'lan', model: '',
-        search: false, thinking: false, maxTokens: 1024, systemPrompt: '', skills: [] };
+        search: false, thinking: false, maxTokens: 1024, contextWindow: 0, systemPrompt: '', skills: [] };
   if (!src) return;
   editorDraft = JSON.parse(JSON.stringify(src));
 
@@ -5178,6 +5469,8 @@ function openEditor(modeId) {
   $('e-provider').value = editorDraft.provider || 'lan';
   $('e-maxtokens').value = editorDraft.maxTokens || 1024;
   $('e-contextwarn').value = editorDraft.contextWarn || 6000;
+  $('e-context').value = editorDraft.contextWindow || '';
+  paintContextHint(editorDraft.model || '');
   $('e-search').checked = !!editorDraft.search;
   $('e-readtop').checked = !!editorDraft.readTop;
   $('e-thinking').checked = !!editorDraft.thinking;
@@ -5291,6 +5584,10 @@ async function saveEditor() {
     thinking: provider === 'claude' ? false : $('e-thinking').checked,
     maxTokens,
     contextWarn: Math.max(500, Math.min(200000, parseInt($('e-contextwarn').value, 10) || 6000)),
+    contextWindow: (() => {
+      const n = parseInt($('e-context').value, 10);
+      return Number.isFinite(n) && n >= 1024 ? Math.min(10000000, n) : 0;
+    })(),
     systemPrompt: $('e-prompt').value,
     wordLimit: $('e-wordlimit').checked,
     tellDate: $('e-telldate').checked,
@@ -5596,6 +5893,15 @@ async function emptyTrash() {
   }
 }
 
+// The token hint under Settings → Chats → Most document text per message.
+function paintMaxCharsHint() {
+  const el = $('hint-maxchars');
+  if (!el) return;
+  const v = Math.max(5000, Math.min(2000000, parseInt($('s-maxchars').value, 10) || 30000));
+  el.textContent = `≈ ${Math.round(v / 4).toLocaleString()} tokens`;
+}
+$('s-maxchars').addEventListener('input', paintMaxCharsHint);
+
 function openSettings() {
   fillAbout();
   $('s-llm').value = settings.llmBaseUrl || '';
@@ -5627,6 +5933,8 @@ function openSettings() {
   $('search-test-status').textContent = '';
 
   $('import-status').textContent = '';
+  $('s-maxchars').value = settings.maxDocChars || 30000;
+  paintMaxCharsHint();
   $('settings-overlay').classList.add('open');
   refreshTrash();
   refreshStatus(true);
@@ -5737,6 +6045,7 @@ $('save-settings').addEventListener('click', async () => {
     lanAccess: $('s-lan').checked,
     searchRegion: $('s-region').value,
     searchProvider: $('s-search-provider').value,
+    maxDocChars: Math.max(5000, Math.min(2000000, parseInt($('s-maxchars').value, 10) || 30000)),
   };
 
   const keys = {};
@@ -5757,6 +6066,8 @@ $('save-settings').addEventListener('click', async () => {
   });
   if (!saved) return;
   settings = saved;
+  syncDocLimits();
+  renderContextMeter();
   const restart = settings.restartRequired;
   delete settings.restartRequired;
 
@@ -5831,7 +6142,7 @@ function askDialog({ title, bodyHTML, actions }) {
       b.textContent = a.label;
       b.addEventListener('click', () => {
         const form = {};
-        $('dialog-body').querySelectorAll('select,input').forEach(el => {
+        $('dialog-body').querySelectorAll('select,input,textarea').forEach(el => {
           form[el.id] = el.type === 'checkbox' ? el.checked : el.value;
         });
         done({ action: a.value, form });
@@ -6148,6 +6459,7 @@ $('panel-edit').addEventListener('click', () => openEditor(activeModeId));
 $('head-model').addEventListener('click', () => openEditor(activeModeId));
 $('panel-toggle').addEventListener('click', () => setPanelCollapsed(!panelCollapsed));
 $('new-chat-btn').addEventListener('click', newChat);
+$('migrate-btn').addEventListener('click', migrateChat);
 $('new-folder-btn').addEventListener('click', newFolder);
 
 $('editor-back').addEventListener('click', closeEditor);
@@ -6193,8 +6505,8 @@ function paintVisionHint(model) {
   else el.textContent = model
     ? 'The name doesn’t say it can see images — tick this only if the model accepts pictures.' : '';
 }
-$('e-model-select').addEventListener('change', suggestVision);
-$('e-model-text').addEventListener('input', suggestVision);
+$('e-model-select').addEventListener('change', () => { suggestVision(); syncDetectedContext(true); });
+$('e-model-text').addEventListener('input', () => { suggestVision(); syncDetectedContext(false); });
 
 $('e-maxtokens').addEventListener('input', () => {
   updateWordLimitPreview();
@@ -6312,6 +6624,7 @@ async function init() {
   mark('init-start');
   try {
     settings = await apiGet('/api/settings');
+    syncDocLimits();
     const [m, c] = await Promise.all([apiGet('/api/modes'), apiGet('/api/chats')]);
     modes = m.modes || [];
     chatIndex = c.chats || [];

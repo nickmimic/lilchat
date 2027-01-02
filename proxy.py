@@ -27,6 +27,7 @@ Routes
     POST   /api/trash/<tid>/restore put one item back (a mode brings its chats)
     DELETE /api/trash/<tid>         delete one item for good
     DELETE /api/trash               empty the Trash for good
+    POST   /api/chats/<id>/migrate  file a long chat and start "RE: <title>" with a summary
     GET  /api/export                every chat, in the export format
 
 Run standalone for development:  python3 proxy.py
@@ -697,6 +698,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_extract()
         if parsed.path.startswith("/api/trash/") and parsed.path.endswith("/restore"):
             return self.restore_trash(parsed.path[len("/api/trash/"):-len("/restore")])
+        if parsed.path.startswith("/api/chats/") and parsed.path.endswith("/migrate"):
+            return self.migrate_chat(parsed.path[len("/api/chats/"):-len("/migrate")])
         self._err(404, "not found")
 
     def do_PUT(self):
@@ -1056,6 +1059,15 @@ class Handler(BaseHTTPRequestHandler):
             if patch["searchProvider"] not in store.SEARCH_PROVIDERS:
                 return self._err(400, "unknown search provider")
             cur["searchProvider"] = patch["searchProvider"]
+        if "maxDocChars" in patch:
+            try:
+                chars = int(patch["maxDocChars"])
+            except (TypeError, ValueError):
+                return self._err(400, "maxDocChars must be a number")
+            if not (store.MIN_DOC_CHARS <= chars <= store.MAX_DOC_CHARS):
+                return self._err(400, f"maxDocChars must be between "
+                                       f"{store.MIN_DOC_CHARS:,} and {store.MAX_DOC_CHARS:,}")
+            cur["maxDocChars"] = chars
 
         chat = patch.get("chat")
         if isinstance(chat, dict):
@@ -1167,6 +1179,27 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             return self._err(500, f"Could not empty the Trash: {e}")
         self._json(200, {"ok": True, "removed": removed})
+
+    # ── API: migrating a long chat ───────────────────────────────────────
+    def migrate_chat(self, chat_id):
+        if not store.valid_id(chat_id):
+            return self._err(400, "invalid chat id")
+        raw = self._json_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        summary = data.get("summary") if isinstance(data, dict) else None
+        if not isinstance(summary, str) or not summary.strip():
+            return self._err(400, "summary is required")
+        slow_ms()
+        try:
+            report = store.migrate_chat(chat_id, summary)
+        except ValueError as e:
+            return self._err(400, str(e))
+        self._json(200, report)
 
     # ── API: models ──────────────────────────────────────────────────────
     def api_models(self, parsed):
@@ -1501,6 +1534,59 @@ def _get_json(url: str, headers: dict, timeout: float = 6.0):
         return None, f"{url} unreachable: {e}"
 
 
+def _ctx_int(v):
+    """A context size that makes sense as tokens, or 0."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 0
+    return n if 1024 <= n <= 10_000_000 else 0
+
+
+def _detect_context(base: str, headers: dict, rows: list) -> dict:
+    """{model id: context window in tokens} from what the server reports.
+
+    Checked, in order: the /v1/models rows themselves (vLLM says
+    max_model_len; a few say context_length / context_window); LM Studio's
+    /api/v0/models (max_context_length per model); llama.cpp's /props
+    (default_generation_settings.n_ctx, the slot's running context, taken
+    only when the server lists a single model). Most servers — mlx-lm among
+    them — report nothing; then the mode's Context window field is left for
+    the user to fill in.
+    """
+    out: dict[str, int] = {}
+    for m in rows or []:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str):
+            continue
+        for key in ("max_model_len", "context_length", "context_window", "max_context_length"):
+            n = _ctx_int(m.get(key))
+            if n:
+                out[m["id"]] = n
+                break
+    try:
+        data, err = _get_json(base.rstrip("/") + "/api/v0/models", headers, timeout=3)
+        if err is None and isinstance(data, dict):
+            for m in data.get("data") or []:
+                if isinstance(m, dict) and isinstance(m.get("id"), str):
+                    n = _ctx_int(m.get("max_context_length"))
+                    if n and m["id"] not in out:
+                        out[m["id"]] = n
+    except Exception:
+        pass
+    try:
+        data, err = _get_json(base.rstrip("/") + "/props", headers, timeout=3)
+        if err is None and isinstance(data, dict):
+            gen = data.get("default_generation_settings")
+            n = _ctx_int(gen.get("n_ctx")) if isinstance(gen, dict) else 0
+            n = n or _ctx_int(data.get("n_ctx"))
+            ids = [m.get("id") for m in rows or [] if isinstance(m, dict)]
+            if n and len(ids) == 1 and ids[0] not in out:
+                out[ids[0]] = n
+    except Exception:
+        pass
+    return out
+
+
 def models_for(provider: str) -> dict:
     """Model list straight from the provider, fetched with the server's key.
 
@@ -1556,6 +1642,7 @@ def models_for(provider: str) -> dict:
             "provider": provider,
             "models": models,
             "vision": sees,
+            "context": _detect_context(base, headers, rows or []) if provider == "lan" else {},
             "error": "" if models else "The provider returned no models.",
         }
     _models_cache[cache_key] = (now, payload)
@@ -1564,7 +1651,7 @@ def models_for(provider: str) -> dict:
 
 # ── settings helpers ─────────────────────────────────────────────────────
 APP_SOURCE_URL = "https://github.com/nickmimic/lilchat"
-DEFAULT_VERSION = "0.2.0"
+DEFAULT_VERSION = "0.3.0"
 MIN_MACOS = "11.0"
 
 

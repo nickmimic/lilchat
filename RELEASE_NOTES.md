@@ -1,7 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Unreleased
+# lilchat 0.3.0
 
-- **Trash.** Deleting a chat, folder or mode asks first and moves it to Settings → Trash instead of removing it. Restore anything from there, or delete it for good — which warns that it cannot be undone. Restoring a mode brings back the chats deleted with it.
+The third release. A small native macOS app for a local, OpenAI-compatible
+model — same modes, folders, skills, search and attachments, now with a
+Trash that makes deletes safe, whole-document attachments, a context-window
+meter and a Migrate chat button for long chats.
+
+## New in 0.3.0
+
+- **Trash.** Deleting a chat, folder or mode asks first and moves it to
+  Settings → Trash instead of removing it. Restore anything from there, or
+  delete it for good — which warns that it cannot be undone. A mode brings
+  back the chats that were deleted with it. The Trash survives restarts and
+  nothing is removed until you empty it.
+- **Whole-document attachments.** Settings → Chats → **Most document text
+  per message** sets how much PDF, Word and text text one message may carry:
+  30,000 characters by default, up to 2,000,000. Longer documents are cut at
+  a page boundary with a note on the chip; plain-text files are no longer
+  refused at 200 KB but read up to 8 MB and cut to the limit.
+- **Context window, meter and Migrate chat.** A mode can be given its
+  model's **Context window** (tokens); lilchat fills it in by itself when the
+  server reports one (vLLM `max_model_len`, LM Studio, llama.cpp `/props`) and
+  leaves it blank when the server says nothing (mlx-lm). The line under the
+  message box then shows “~3,400 tokens in context · 88% of 5,000”, counting
+  Chinese/Japanese at about a token a character. From **85%** a **Migrate
+  chat…** button appears: the model writes a one-page summary you can edit
+  and confirm, the old chat is filed in a folder named after it (or reused if
+  it is already in one; “Title 2” if that name is taken), and **RE: <title>**
+  starts in the same folder with that summary and the old chat's
+  attachments. A chat already past its window is summarised in passes.
 
 # lilchat 0.2.0
 
@@ -86,7 +113,7 @@ while searching, and new defaults.
 
 ## Install
 
-Download `lilchat-0.2.0-arm64.dmg`, open it, drag **lilchat** to Applications.
+Download `lilchat-0.3.0-arm64.dmg`, open it, drag **lilchat** to Applications.
 See the README for the first-launch steps on macOS and for pointing it at your
 model.
 
