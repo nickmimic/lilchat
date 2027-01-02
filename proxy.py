@@ -21,8 +21,12 @@ Routes
     GET  /api/chats                 chat index
     GET  /api/chats/<id>            one chat
     PUT  /api/chats/<id>            create or overwrite one chat
-    DELETE /api/chats/<id>          delete one chat
-    DELETE /api/folders/<mode>/<f>  drop a folder, its chats go back to the list
+    DELETE /api/chats/<id>          move one chat to the Trash
+    DELETE /api/folders/<mode>/<f>  drop a folder to the Trash; its chats stay
+    GET    /api/trash               what is in the Trash (chats, modes, folders)
+    POST   /api/trash/<tid>/restore put one item back (a mode brings its chats)
+    DELETE /api/trash/<tid>         delete one item for good
+    DELETE /api/trash               empty the Trash for good
     GET  /api/export                every chat, in the export format
 
 Run standalone for development:  python3 proxy.py
@@ -648,6 +652,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.list_chats()
         if path.startswith("/api/chats/"):
             return self.get_chat(path[len("/api/chats/"):])
+        if path == "/api/trash":
+            return self._json(200, {"items": store.trash_list()})
         if path == "/api/export":
             return self.export_chats()
         if path == "/api/about":
@@ -689,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.start_searxng()
         if parsed.path == "/api/extract":
             return self.api_extract()
+        if parsed.path.startswith("/api/trash/") and parsed.path.endswith("/restore"):
+            return self.restore_trash(parsed.path[len("/api/trash/"):-len("/restore")])
         self._err(404, "not found")
 
     def do_PUT(self):
@@ -707,6 +715,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if not self._guard_write():
             return
+        if parsed.path == "/api/trash":
+            return self.empty_trash()
+        if parsed.path.startswith("/api/trash/"):
+            return self.purge_trash(parsed.path[len("/api/trash/"):])
         if parsed.path.startswith("/api/modes/"):
             return self.delete_mode(parsed.path[len("/api/modes/"):])
         if parsed.path.startswith("/api/folders/"):
@@ -714,17 +726,19 @@ class Handler(BaseHTTPRequestHandler):
             mode_id, _, folder_id = rest.partition("/")
             if not (store.valid_id(mode_id) and store.valid_id(folder_id)):
                 return self._err(400, "invalid folder id")
+            slow_ms()
             try:
-                store.delete_folder(mode_id, folder_id)
+                store.delete_folder(mode_id, folder_id)     # folder goes to the Trash
             except ValueError as e:
                 return self._err(400, str(e))
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "trashed": True})
         if parsed.path.startswith("/api/chats/"):
             cid = parsed.path[len("/api/chats/"):]
             if not store.valid_id(cid):
                 return self._err(400, "invalid chat id")
-            store.delete_chat(cid)
-            return self._json(200, {"ok": True})
+            slow_ms()
+            store.delete_chat(cid)          # moves it to the Trash
+            return self._json(200, {"ok": True, "trashed": True})
         self._err(404, "not found")
 
     # ── static UI ────────────────────────────────────────────────────────
@@ -1118,10 +1132,41 @@ class Handler(BaseHTTPRequestHandler):
         move_to = data.get("moveTo") if isinstance(data, dict) else None
         slow_ms()
         try:
-            store.delete_mode(mode_id, move_to)
+            store.delete_mode(mode_id, move_to)             # mode and unmoved chats go to the Trash
         except ValueError as e:
             return self._err(400, str(e))
-        self._json(200, {"ok": True})
+        self._json(200, {"ok": True, "trashed": True})
+
+    # ── API: Trash ───────────────────────────────────────────────────────
+    # Deletes move items here (store.delete_*); these routes restore them or
+    # remove them for good.
+    def restore_trash(self, tid):
+        if not store.valid_id(tid):
+            return self._err(400, "invalid Trash id")
+        slow_ms()
+        try:
+            report = store.restore_trash(tid)
+        except ValueError as e:
+            return self._err(409, str(e))
+        self._json(200, report)
+
+    def purge_trash(self, tid):
+        if not store.valid_id(tid):
+            return self._err(400, "invalid Trash id")
+        slow_ms()
+        try:
+            removed = store.purge_trash(tid)
+        except ValueError as e:
+            return self._err(404, str(e))
+        self._json(200, {"ok": True, "removed": removed})
+
+    def empty_trash(self):
+        slow_ms()
+        try:
+            removed = store.empty_trash()
+        except OSError as e:
+            return self._err(500, f"Could not empty the Trash: {e}")
+        self._json(200, {"ok": True, "removed": removed})
 
     # ── API: models ──────────────────────────────────────────────────────
     def api_models(self, parsed):

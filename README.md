@@ -46,6 +46,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 - **Skills.** Attach `.md` or `.txt` files to a mode. The text is added to that mode's system prompt, with a token estimate and a warning when it gets large.
 - **Stop and Continue.** Stop (or Escape) halts the reply and tells the server to close the connection to your model. A truncated or stopped reply has a **Continue** button.
 - **Claude and OpenAI (optional).** Add an API key in Settings and pick that provider per mode. Keys stay on the server and are never sent to the page.
+- **Trash.** Deleting a chat, a folder or a mode asks first and only moves it to **Settings → Trash**; nothing is removed until you press **Delete forever** or **Empty Trash…** there, which warns that it cannot be undone. Restoring a mode brings back the chats that were deleted with it.
 - **Chats in and out.** Export uses a Save dialog. Import accepts a lilchat export or a Claude.ai `conversations.json`, and asks which mode to file the chats under.
 
 ## Where things are stored

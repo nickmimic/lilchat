@@ -183,6 +183,36 @@ check("the extraction engine handles PDF, docx, doc, images and OCR",
 check("a vision model is pre-ticked by name on both sides",
       "looks_like_vision_model" in store_src and "looksLikeVisionModel" in html)
 
+# ── Trash: deletes are recoverable, permanent ones warn ──────────────────
+check("Settings has a Trash section with an Empty Trash… button",
+      'id="trash-list"' in html and 'id="trash-empty"' in html and 'id="trash-summary"' in html
+      and "Deleting from the Trash is permanent" in html and "cannot be undone" in html)
+dc = html.split("async function deleteChat(id) {")[1].split("\nfunction newChat() {")[0]
+check("the chat's delete button warns first and only then calls the API",
+      "askDialog(" in dc and dc.index("askDialog(") < dc.index("'DELETE'")
+      and "danger: true" in dc and "Settings → Trash" in dc)
+check("folder and mode deletes say their target is the Trash",
+      "only the folder moves to the" in html and "The mode itself moves to the" in html
+      and "they go to the Trash with the mode" in html)
+check("the Trash can list, restore and permanently delete items",
+      all(s in html for s in ("function refreshTrash", "function restoreTrashItem", "function purgeTrashItem",
+                              "function emptyTrash", "/api/trash", "/restore"))
+      and 'X-Lilchat' in html)
+check("permanent delete and Empty Trash both warn that it cannot be undone",
+      "This cannot be undone." in html and "Delete forever" in html and "cannot be restored" in html
+      and "Empty the Trash?" in html)
+check("every delete keeps a copy: the store trashes chats, modes and folders",
+      "def _trash_chat" in store_src and "_trash_chat(chat, parent_tid" in store_src
+      and "_trash_add(\"mode\"" in store_src and "_trash_add(\"folder\"" in store_src
+      and "def restore_trash" in store_src and "def purge_trash" in store_src
+      and "def empty_trash" in store_src)
+check("the server exposes the Trash routes",
+      '"/api/trash"' in proxy_src and "/restore" in proxy_src and "store.trash_list()" in proxy_src)
+check("the guide tells people where deleted things go",
+      "Settings → Trash" in store_src)
+check("deleting a chat posts a plain DELETE, nothing is purged from the page",
+      "permanent" not in dc.lower() and "purge" not in dc.lower())
+
 # ── no stray test hooks in the shipped page ──────────────────────────────
 check("page has no leftover debug endpoints",
       "/api/debug" not in html and "__origFetch" not in html, "debug code found")

@@ -1,4 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Unreleased
+
+- **Trash.** Deleting a chat, folder or mode asks first and moves it to Settings → Trash instead of removing it. Restore anything from there, or delete it for good — which warns that it cannot be undone. Restoring a mode brings back the chats deleted with it.
+
 # lilchat 0.2.0
 
 The second release. A small native macOS app for a local, OpenAI-compatible

@@ -76,6 +76,11 @@ def chats_dir() -> Path:
     return data_dir() / "chats"
 
 
+def trash_dir() -> Path:
+    """Deleted chats, modes and folders wait here until restored or purged."""
+    return data_dir() / "trash"
+
+
 def settings_path() -> Path:
     return data_dir() / "settings.json"
 
@@ -93,7 +98,7 @@ def searxng_log_path() -> Path:
 
 
 def ensure_layout() -> None:
-    for p in (data_dir(), chats_dir(), logs_dir()):
+    for p in (data_dir(), chats_dir(), logs_dir(), trash_dir()):
         p.mkdir(parents=True, exist_ok=True)
         # Chats are private: keep other accounts on the Mac out of the tree.
         try:
@@ -470,12 +475,18 @@ def put_chat(chat: dict) -> dict:
     return _entry(chat)
 
 
-def delete_chat(chat_id: str) -> bool:
+def delete_chat(chat_id: str, parent_tid: str | None = None) -> bool:
+    """Move a chat to the Trash. It stays restorable from Settings until the
+    Trash is emptied; only that (or "Delete forever") really removes it."""
     if not valid_id(chat_id):
         return False
     with _lock:
         path = chats_dir() / f"{chat_id}.json"
+        chat = read_json(path, None)
         existed = path.exists()
+        if isinstance(chat, dict):
+            chat.setdefault("id", chat_id)
+            _trash_chat(chat, parent_tid)
         try:
             path.unlink()
         except FileNotFoundError:
@@ -495,6 +506,246 @@ def all_chats() -> dict:
     return out
 
 
+# ── Trash ────────────────────────────────────────────────────────────────
+# Nothing a user deletes disappears at once. Chats, modes and folders are
+# moved to <data>/trash (payload + one entry in trash/index.json) and listed
+# in Settings → Trash, where each can be restored or deleted for good.
+TRASH_KINDS = ("chat", "mode", "folder")
+
+
+def _trash_index_path() -> Path:
+    return trash_dir() / "index.json"
+
+
+_TRASH_SUBDIR = {"chat": "chats", "mode": "modes", "folder": "folders"}
+
+
+def _trash_payload_path(kind: str, tid: str) -> Path:
+    return trash_dir() / _TRASH_SUBDIR.get(kind, kind) / f"{tid}.json"
+
+
+def _trash_index() -> list:
+    idx = read_json(_trash_index_path(), [])
+    if not isinstance(idx, list):
+        return []
+    return [e for e in idx
+            if isinstance(e, dict) and e.get("kind") in TRASH_KINDS
+            and valid_id(str(e.get("tid") or ""))]
+
+
+def _mode_label(mode_id) -> str:
+    """A mode's display name straight from modes.json (no side effects)."""
+    mode_id = str(mode_id or "")
+    data = read_json(modes_path(), {}) or {}
+    raw = data.get("modes") if isinstance(data, dict) else data
+    for m in raw or []:
+        if isinstance(m, dict) and m.get("id") == mode_id:
+            return str(m.get("name") or mode_id)
+    return mode_id
+
+
+def _free_tid(wanted: str) -> str:
+    """A trash id: the item's own id when free, else stamped to stay unique."""
+    wanted = str(wanted)
+    taken = {e.get("tid") for e in _trash_index()}
+    if wanted not in taken and valid_id(wanted):
+        return wanted
+    base = wanted[:50]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = f"{base}-{stamp}"
+    n = 2
+    while candidate in taken:
+        candidate = f"{base[:40]}-{stamp}-{n}"
+        n += 1
+    return candidate
+
+
+def _trash_add(kind: str, tid: str, payload, entry: dict) -> None:
+    """Write a payload and put its entry at the top of the index.
+    Callers hold _lock."""
+    write_json(_trash_payload_path(kind, tid), payload, private=True)
+    idx = [e for e in _trash_index() if e.get("tid") != tid]
+    idx.insert(0, entry)
+    write_json(_trash_index_path(), idx, private=True)
+
+
+def _trash_chat(chat: dict, parent_tid: str | None = None) -> str:
+    """Keep a copy of a chat in the Trash and return its trash id."""
+    cid = str(chat.get("id") or "")
+    tid = _free_tid(cid)
+    mode_id = str(chat.get("modeId") or "")
+    entry = {
+        "tid": tid, "kind": "chat", "id": cid,
+        "title": str(chat.get("title") or "Untitled")[:200],
+        "deletedAt": int(time.time() * 1000),
+        "modeId": mode_id, "modeName": _mode_label(mode_id),
+        "messages": len(chat.get("messages") or []),
+    }
+    if parent_tid:
+        entry["parentTid"] = parent_tid
+    _trash_add("chat", tid, chat, entry)
+    return tid
+
+
+def trash_list() -> list[dict]:
+    """What is in the Trash, newest first, without the payloads."""
+    with _lock:
+        out = []
+        for e in _trash_index():
+            item = dict(e)
+            try:
+                item["size"] = _trash_payload_path(e["kind"], e["tid"]).stat().st_size
+            except OSError:
+                item["size"] = 0
+            out.append(item)
+        out.sort(key=lambda x: int(x.get("deletedAt") or 0), reverse=True)
+        return out
+
+
+def restore_trash(tid: str) -> dict:
+    """Put a trashed item back. A mode brings back the chats that were
+    deleted with it. Raises ValueError with a sentence a person can read."""
+    if not valid_id(tid or ""):
+        raise ValueError("Unknown Trash item.")
+    with _lock:
+        idx = _trash_index()
+        entry = next((e for e in idx if e.get("tid") == tid), None)
+        if entry is None:
+            raise ValueError("That item is no longer in the Trash.")
+        kind = entry["kind"]
+        payload = read_json(_trash_payload_path(kind, tid), None)
+        if payload is None:
+            raise ValueError("The saved copy is missing or unreadable.")
+        report = {"ok": True, "kind": kind, "id": entry.get("id"),
+                  "title": entry.get("title"), "chats": 0, "modes": 0, "folders": 0}
+        consumed = [(kind, tid)]
+
+        if kind == "chat":
+            if not isinstance(payload, dict) or not valid_id(str(payload.get("id") or "")):
+                raise ValueError("The saved chat is not readable.")
+            cid = payload["id"]
+            if (chats_dir() / f"{cid}.json").exists():
+                raise ValueError("A chat with this id already exists; delete it first.")
+            modes = load_modes()
+            ids = [m["id"] for m in modes]
+            if payload.get("modeId") not in ids:
+                # Its mode is gone as well: file it under the first mode so it
+                # can be seen again, instead of hiding in a missing mode.
+                payload["modeId"] = ids[0]
+                payload.pop("folderId", None)
+            elif (payload.get("folderId")
+                  and payload["folderId"] not in _known_folders().get(payload["modeId"], set())):
+                payload.pop("folderId", None)
+            write_json(chats_dir() / f"{cid}.json", payload, private=True)
+            cur = [e for e in chat_index() if e.get("id") != cid]
+            cur.append(_entry(payload))
+            write_json(index_path(), cur)
+            report["id"] = cid
+            report["modeId"] = payload.get("modeId")
+            report["chats"] = 1
+
+        elif kind == "mode":
+            if not isinstance(payload, dict) or not valid_id(str(payload.get("id") or "")):
+                raise ValueError("The saved mode is not readable.")
+            modes = load_modes()
+            if any(m["id"] == payload["id"] for m in modes):
+                raise ValueError("A mode with this id already exists; delete it first.")
+            try:
+                clean = normalize_mode(payload, len(modes))
+            except ValueError:
+                raise ValueError("The saved mode is not readable.")
+            write_json(modes_path(), {"version": MODES_VERSION, "modes": modes + [clean]})
+            # The chats that were deleted together with the mode come back too.
+            cur = chat_index()
+            restored = 0
+            for e in idx:
+                if e.get("kind") != "chat" or e.get("parentTid") != tid:
+                    continue
+                chat = read_json(_trash_payload_path("chat", e["tid"]), None)
+                cid = str((chat or {}).get("id") or "")
+                if not isinstance(chat, dict) or not valid_id(cid):
+                    continue
+                if (chats_dir() / f"{cid}.json").exists():
+                    continue
+                chat["modeId"] = clean["id"]
+                chat.pop("folderId", None)
+                write_json(chats_dir() / f"{cid}.json", chat, private=True)
+                cur.append(_entry(chat))
+                consumed.append(("chat", e["tid"]))
+                restored += 1
+            if restored:
+                write_json(index_path(), cur)
+            report["modes"] = 1
+            report["chats"] = restored
+            report["folders"] = len(clean.get("folders") or [])
+
+        elif kind == "folder":
+            folder = payload.get("folder") if isinstance(payload, dict) else None
+            mode_id = str((payload or {}).get("modeId") or entry.get("modeId") or "")
+            if not isinstance(folder, dict) or not valid_id(str(folder.get("id") or "")):
+                raise ValueError("The saved folder is not readable.")
+            modes = load_modes()
+            mode = next((m for m in modes if m["id"] == mode_id), None)
+            if mode is None:
+                raise ValueError("The mode this folder belonged to is gone; restore that mode first.")
+            if any(f["id"] == folder["id"] for f in mode.get("folders") or []):
+                raise ValueError("That folder already exists in the mode.")
+            before = len(mode.get("folders") or [])
+            folders = normalize_folders((mode.get("folders") or []) + [folder])
+            if len(folders) <= before:
+                raise ValueError(f"A mode can hold at most {MAX_FOLDERS} folders; remove one first.")
+            mode["folders"] = folders
+            write_json(modes_path(), {"version": MODES_VERSION, "modes": modes})
+            report["folders"] = 1
+            report["modeId"] = mode_id
+
+        gone = {t for _, t in consumed}
+        write_json(_trash_index_path(), [e for e in idx if e.get("tid") not in gone], private=True)
+        for k, t in consumed:
+            try:
+                _trash_payload_path(k, t).unlink()
+            except FileNotFoundError:
+                pass
+        return report
+
+
+def purge_trash(tid: str) -> int:
+    """Permanently delete one trashed item (with the chats that went with a
+    mode). Returns how many items were removed. This cannot be undone."""
+    if not valid_id(tid or ""):
+        raise ValueError("Unknown Trash item.")
+    with _lock:
+        idx = _trash_index()
+        entry = next((e for e in idx if e.get("tid") == tid), None)
+        if entry is None:
+            raise ValueError("That item is no longer in the Trash.")
+        targets = [entry]
+        if entry["kind"] == "mode":
+            targets += [e for e in idx
+                        if e.get("kind") == "chat" and e.get("parentTid") == tid]
+        for e in targets:
+            try:
+                _trash_payload_path(e["kind"], e["tid"]).unlink()
+            except FileNotFoundError:
+                pass
+        gone = {e["tid"] for e in targets}
+        write_json(_trash_index_path(), [e for e in idx if e.get("tid") not in gone], private=True)
+        return len(targets)
+
+
+def empty_trash() -> int:
+    """Permanently delete everything in the Trash; returns the item count."""
+    with _lock:
+        idx = _trash_index()
+        for e in idx:
+            try:
+                _trash_payload_path(e["kind"], e["tid"]).unlink()
+            except FileNotFoundError:
+                pass
+        write_json(_trash_index_path(), [], private=True)
+        return len(idx)
+
+
 # ── modes ────────────────────────────────────────────────────────────────
 MODE_PROVIDERS = ("lan", "claude", "openai")
 MAX_MODES = 40
@@ -509,7 +760,7 @@ GETTING_STARTED_ID = "start"
 GETTING_STARTED_CHAT = "start-chat"
 # Bump when the guide's text changes; stored copies older than this are
 # refreshed on launch as long as nobody has talked to them.
-GUIDE_VERSION = 4
+GUIDE_VERSION = 5
 _guide_checked = False
 
 GETTING_STARTED_MESSAGES = (
@@ -578,6 +829,12 @@ GETTING_STARTED_MESSAGES = (
      "the pictures inside a PDF or Word file, reach a vision model when “This model can see images” "
      "is ticked in the mode editor — they go along on their own, and the chip’s `img` button takes "
      "them back out."),
+    ("user", "I deleted a chat by mistake."),
+    ("assistant",
+     "Nothing is gone yet. Deleting a chat, a mode or a folder only moves it to the Trash — "
+     "**Settings → Trash** lists what was deleted, with **Restore** and **Delete forever**. "
+     "Restoring a mode brings back the chats that were deleted with it. Deleting from the "
+     "Trash is the one step that cannot be undone, so it asks first."),
 )
 
 # Closing callout: rendered as a tinted block with a large "SCROLL TO TOP"
@@ -939,7 +1196,8 @@ def save_modes(raw_modes: list) -> list[dict]:
 
 
 def delete_mode(mode_id: str, move_to: str | None = None) -> None:
-    """Delete a mode; its chats either move to `move_to` or go with it."""
+    """Delete a mode. Its chats either move to `move_to`, or go to the Trash
+    together with the mode; restoring the mode brings those chats back."""
     modes = load_modes()
     ids = [m["id"] for m in modes]
     if mode_id not in ids:
@@ -950,12 +1208,14 @@ def delete_mode(mode_id: str, move_to: str | None = None) -> None:
         raise ValueError("Pick a different mode to move chats to.")
 
     with _lock:
+        mode = next(m for m in modes if m["id"] == mode_id)
         remaining = [m for m in modes if m["id"] != mode_id]
         for i, m in enumerate(remaining):
             m["order"] = i
         write_json(modes_path(), {"version": MODES_VERSION, "modes": remaining})
 
-        kept = []
+        tid = _free_tid(mode_id)
+        kept, gone_with_it = [], 0
         for entry in chat_index():
             if entry.get("modeId") != mode_id:
                 kept.append(entry)
@@ -972,21 +1232,38 @@ def delete_mode(mode_id: str, move_to: str | None = None) -> None:
                 kept.append(entry)
             else:
                 if valid_id(cid):
+                    path = chats_dir() / f"{cid}.json"
+                    chat = read_json(path, None)
+                    if isinstance(chat, dict):
+                        chat.setdefault("id", cid)
+                        _trash_chat(chat, parent_tid=tid)
+                        gone_with_it += 1
                     try:
-                        (chats_dir() / f"{cid}.json").unlink()
+                        path.unlink()
                     except FileNotFoundError:
                         pass
         write_json(index_path(), kept)
 
+        # Last, so the mode sits on top of its chats in the Trash list.
+        _trash_add("mode", tid, mode, {
+            "tid": tid, "kind": "mode", "id": mode_id,
+            "title": str(mode.get("name") or mode_id)[:200],
+            "deletedAt": int(time.time() * 1000),
+            "chats": gone_with_it,
+            "folders": len(mode.get("folders") or []),
+            "movedTo": _mode_label(move_to) if move_to else "",
+        })
+
 
 def delete_folder(mode_id: str, folder_id: str) -> None:
-    """Drop a folder from a mode. Its chats go back to the plain list; no
-    chat is ever deleted with a folder."""
+    """Drop a folder from a mode. Its chats go back to the plain list (no chat
+    is ever deleted with a folder) and the folder itself goes to the Trash."""
     modes = load_modes()
     mode = next((m for m in modes if m["id"] == mode_id), None)
     if mode is None:
         raise ValueError("Unknown mode.")
-    if not any(f["id"] == folder_id for f in mode["folders"]):
+    folder = next((f for f in mode["folders"] if f["id"] == folder_id), None)
+    if folder is None:
         raise ValueError("Unknown folder.")
 
     with _lock:
@@ -1009,6 +1286,15 @@ def delete_folder(mode_id: str, folder_id: str) -> None:
                 write_json(chats_dir() / f"{cid}.json", chat, private=True)
         if changed:
             write_json(index_path(), idx)
+
+        tid = _free_tid(folder_id)
+        mode_name = str(mode.get("name") or mode_id)
+        _trash_add("folder", tid,
+                   {"modeId": mode_id, "modeName": mode_name, "folder": folder},
+                   {"tid": tid, "kind": "folder", "id": folder_id,
+                    "title": str(folder.get("name") or folder_id)[:200],
+                    "deletedAt": int(time.time() * 1000),
+                    "modeId": mode_id, "modeName": mode_name})
 
 
 def _assign_chat_modes(default_id: str) -> None:

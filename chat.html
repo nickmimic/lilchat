@@ -1433,6 +1433,27 @@ body {
   cursor: pointer;
 }
 .danger-btn:hover { background: var(--danger-bg); }
+.small-btn.danger { color: var(--danger); border-color: var(--danger); }
+.small-btn.danger:hover { background: var(--danger-bg); }
+.small-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* Settings → Trash: deleted chats, modes and folders waiting to be restored */
+.trash-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.trash-list:empty { display: none; }
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface2);
+}
+.trash-icon { font-size: 15px; flex-shrink: 0; }
+.trash-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.trash-name { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.trash-meta { font-size: 11.5px; color: var(--text-3); }
+.trash-item .small-btn { padding: 4px 9px; font-size: 12px; flex-shrink: 0; }
 
 /* ── Small dialog ────────────────────────────────────────────────────── */
 #dialog-overlay {
@@ -1796,6 +1817,19 @@ body {
         and files everything into the mode you pick. Existing chats are kept; duplicates are skipped.
       </span>
       <div class="field-hint" id="import-status"></div>
+    </div>
+
+    <div class="field-group">
+      <div class="modal-section-title">Trash</div>
+      <div class="field-hint" id="trash-summary">Deleted chats, modes and folders are kept here until you remove them.</div>
+      <div id="trash-list" class="trash-list"></div>
+      <div class="btn-row">
+        <button class="small-btn danger" id="trash-empty" type="button">Empty Trash…</button>
+      </div>
+      <div class="field-hint">
+        Deleting from the Trash is permanent — it cannot be undone. Restoring a mode also brings
+        back the chats that were deleted with it.
+      </div>
     </div>
 
     <button class="save-btn" id="save-settings">Save settings</button>
@@ -2784,7 +2818,8 @@ async function deleteFolder(folderId) {
     title: `Delete “${folder.name}”?`,
     bodyHTML: `<p>${count
       ? `${count} chat${count === 1 ? ' goes' : 's go'} back to the main list.`
-      : 'This folder is empty.'} No chats are deleted.</p>`,
+      : 'This folder is empty.'} No chats are deleted: only the folder moves to the
+      <strong>Trash</strong>, where you can restore it from Settings.</p>`,
     actions: [
       { label: 'Cancel', value: null },
       { label: 'Delete folder', value: 'delete', danger: true },
@@ -2800,6 +2835,7 @@ async function deleteFolder(folderId) {
   modes = (await apiGet('/api/modes')).modes;
   chatIndex = (await apiGet('/api/chats')).chats;
   renderChatList();
+  refreshTrashIfOpen();
 }
 
 async function moveChatToFolder(chatId, folderId) {
@@ -2921,6 +2957,19 @@ async function openChat(id) {
 }
 
 async function deleteChat(id) {
+  const entry = chatIndex.find(e => e.id === id);
+  const title = (entry && entry.title) || 'this chat';
+  const res = await askDialog({
+    title: `Delete “${title}”?`,
+    bodyHTML: `<p>The chat is moved to the <strong>Trash</strong>; nothing is lost yet.
+               Restore it from <strong>Settings → Trash</strong> until the Trash is emptied.</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Delete chat', value: 'delete', danger: true },
+    ],
+  });
+  if (!res || res.action !== 'delete') return;
+
   const ok = await withBusy('Deleting…', async () => {
     try {
       await apiWrite(`/api/chats/${encodeURIComponent(id)}`, 'DELETE');
@@ -2938,6 +2987,7 @@ async function deleteChat(id) {
     clearMessages();
   }
   renderChatList();
+  refreshTrashIfOpen();
 }
 
 function newChat() {
@@ -5296,9 +5346,12 @@ async function deleteModeFromEditor() {
          </div>
          <label class="check-row">
            <input type="checkbox" id="dlg-delete-chats">
-           <span>Delete the chats as well</span>
-         </label>`
-      : '<p>This mode has no chats.</p>',
+           <span>Delete the chats as well (they go to the Trash with the mode)</span>
+         </label>
+         <p class="field-hint">The mode itself moves to the <strong>Trash</strong>. Settings → Trash can
+         restore it, and restoring it brings back the chats deleted with it.</p>`
+      : `<p>This mode has no chats. It moves to the <strong>Trash</strong>; Settings → Trash can
+         restore it.</p>`,
     actions: [
       { label: 'Cancel', value: null },
       { label: 'Delete mode', value: 'delete', danger: true },
@@ -5376,6 +5429,173 @@ async function showDocument(which) {
   if (pre) pre.textContent = text;
 }
 
+// ── Trash ─────────────────────────────────────────────────────────────────
+// Deleting a chat, mode or folder only moves it here (kept under trash/ in
+// the data folder), so it can come back. Removing it from the Trash is the
+// one step that is permanent, and every such step asks first.
+function formatTrashBytes(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function trashWhen(ms) {
+  const t = Number(ms) || 0;
+  if (!t) return 'at an unknown time';
+  const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (secs < 60) return 'just now';
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} h ago`;
+  return `on ${new Date(t).toLocaleDateString()}`;
+}
+
+function trashKindLabel(item) {
+  if (item.kind === 'chat') return item.modeName ? `chat · ${item.modeName}` : 'chat';
+  if (item.kind === 'mode') {
+    const bits = [];
+    if (item.chats) bits.push(`${item.chats} chat${item.chats === 1 ? '' : 's'}`);
+    if (item.folders) bits.push(`${item.folders} folder${item.folders === 1 ? '' : 's'}`);
+    if (item.movedTo) bits.push(`chats moved to ${item.movedTo}`);
+    return 'mode' + (bits.length ? ` · ${bits.join(', ')}` : '');
+  }
+  if (item.kind === 'folder') return item.modeName ? `folder · ${item.modeName}` : 'folder';
+  return String(item.kind || 'item');
+}
+
+function trashIcon(kind) {
+  return kind === 'mode' ? '🎛' : kind === 'folder' ? '📁' : '💬';
+}
+
+function setTrashSummary(text, isErr) {
+  const el = $('trash-summary');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'field-hint' + (isErr ? ' err' : '');
+}
+
+function refreshTrashIfOpen() {
+  if ($('settings-overlay').classList.contains('open')) refreshTrash();
+}
+
+async function refreshTrash(note, isErr) {
+  const list = $('trash-list');
+  if (!list) return;
+  let items = [];
+  try {
+    items = (await apiGet('/api/trash')).items || [];
+  } catch (e) {
+    return setTrashSummary('Could not read the Trash: ' + e.message, true);
+  }
+  list.innerHTML = '';
+  const bytes = items.reduce((n, it) => n + (Number(it.size) || 0), 0);
+  setTrashSummary(note || (items.length
+    ? `${items.length} item${items.length === 1 ? '' : 's'} in the Trash (${formatTrashBytes(bytes)}).`
+      + ' Nothing here is lost until you remove it from the Trash.'
+    : 'Trash is empty. Deleted chats, modes and folders appear here, ready to be restored.'), isErr);
+  $('trash-empty').disabled = !items.length;
+
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'trash-item';
+    row.dataset.tid = item.tid;
+    row.dataset.kind = item.kind;
+    row.innerHTML = `
+      <span class="trash-icon">${trashIcon(item.kind)}</span>
+      <span class="trash-text">
+        <span class="trash-name">${escHtml(item.title || item.id || 'Untitled')}</span>
+        <span class="trash-meta">${escHtml(trashKindLabel(item))} · deleted ${escHtml(trashWhen(item.deletedAt))}</span>
+      </span>
+      <button class="small-btn" type="button" data-act="restore" title="Put it back">Restore</button>
+      <button class="small-btn danger" type="button" data-act="purge" title="Delete it permanently">Delete forever</button>`;
+    row.querySelector('[data-act="restore"]').addEventListener('click', () => restoreTrashItem(item));
+    row.querySelector('[data-act="purge"]').addEventListener('click', () => purgeTrashItem(item));
+    list.appendChild(row);
+  }
+}
+
+async function restoreTrashItem(item) {
+  const name = item.title || item.id || 'the item';
+  const done = await withBusy('Restoring…', async () => {
+    try {
+      return await apiWrite(`/api/trash/${encodeURIComponent(item.tid)}/restore`, 'POST');
+    } catch (e) {
+      setTrashSummary('Could not restore “' + name + '”: ' + e.message, true);
+      return null;
+    }
+  });
+  if (!done) return;
+
+  try {
+    modes = (await apiGet('/api/modes')).modes;
+    chatIndex = (await apiGet('/api/chats')).chats;
+  } catch (e) {
+    return setTrashSummary('Restored “' + name + '”, but the lists could not be reloaded: ' + e.message, true);
+  }
+  if (!modes.some(m => m.id === activeModeId)) {
+    activeChatId = null;
+    selectMode(modes[0].id);
+  } else {
+    renderRail();
+    renderChatList();
+    updateHeader();
+  }
+  const n = Number(done.chats) || 0;
+  const extra = (done.kind === 'mode' && n)
+    ? `, along with ${n} chat${n === 1 ? '' : 's'}` : '';
+  await refreshTrash(`Restored “${name}”${extra}.`);
+}
+
+async function purgeTrashItem(item) {
+  const name = item.title || item.id || 'this item';
+  const what = item.kind === 'chat' ? 'chat and its attachments'
+    : item.kind === 'mode'
+      ? (item.chats ? `mode and the ${item.chats} chat${item.chats === 1 ? '' : 's'} deleted with it` : 'mode')
+      : 'folder';
+  const res = await askDialog({
+    title: `Delete “${name}” forever?`,
+    bodyHTML: `<p><strong>This cannot be undone.</strong> The ${escHtml(what)} will be permanently
+               removed from lilchat. Once it is gone it cannot be restored.</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Delete forever', value: 'purge', danger: true },
+    ],
+  });
+  if (!res || res.action !== 'purge') return;
+  try {
+    await apiWrite(`/api/trash/${encodeURIComponent(item.tid)}`, 'DELETE');
+  } catch (e) {
+    return refreshTrash('Could not delete “' + name + '”: ' + e.message, true);
+  }
+  await refreshTrash(`Permanently deleted “${name}”. It cannot be restored.`);
+}
+
+async function emptyTrash() {
+  let items = [];
+  try { items = (await apiGet('/api/trash')).items || []; } catch {}
+  if (!items.length) return refreshTrash();
+  const n = items.length;
+  const res = await askDialog({
+    title: 'Empty the Trash?',
+    bodyHTML: `<p><strong>This cannot be undone.</strong> All ${n} item${n === 1 ? '' : 's'} in the
+               Trash — chats, modes, folders and any attachments they hold — will be permanently
+               removed from lilchat.</p>`,
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Empty Trash', value: 'empty', danger: true },
+    ],
+  });
+  if (!res || res.action !== 'empty') return;
+  try {
+    const done = await apiWrite('/api/trash', 'DELETE');
+    await refreshTrash(`Trash emptied: ${done.removed} item${done.removed === 1 ? '' : 's'} gone for good.`);
+  } catch (e) {
+    await refreshTrash('Could not empty the Trash: ' + e.message, true);
+  }
+}
+
 function openSettings() {
   fillAbout();
   $('s-llm').value = settings.llmBaseUrl || '';
@@ -5408,6 +5628,7 @@ function openSettings() {
 
   $('import-status').textContent = '';
   $('settings-overlay').classList.add('open');
+  refreshTrash();
   refreshStatus(true);
 }
 
@@ -5575,6 +5796,7 @@ $('test-search').addEventListener('click', async () => {
 
 $('rail-settings').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', closeSettings);
+$('trash-empty').addEventListener('click', emptyTrash);
 $('about-license').addEventListener('click', () => showDocument('license'));
 $('about-notices').addEventListener('click', () => showDocument('third-party-notices'));
 $('about-scroll-diag').addEventListener('click', startScrollDiagnostics);
