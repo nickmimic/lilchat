@@ -47,7 +47,7 @@ The UI is one HTML file, and the server is Python's standard library plus pywebv
 - **Stop and Continue.** Stop (or Escape) halts the reply and tells the server to close the connection to your model. A truncated or stopped reply has a **Continue** button.
 - **Claude and OpenAI (optional).** Add an API key in Settings and pick that provider per mode. Keys stay on the server and are never sent to the page.
 - **Trash.** Deleting a chat, a folder or a mode asks first and only moves it to **Settings → Trash**; nothing is removed until you press **Delete forever** or **Empty Trash…** there, which warns that it cannot be undone. Restoring a mode brings back the chats that were deleted with it.
-- **Long documents and the context window.** **Settings → Chats → Most document text per message** sets how much PDF, Word and text one message may carry (30,000 characters by default, up to 2,000,000; longer documents are cut at a page boundary with a note on the chip). Give a mode its model's **Context window** (the editor fills it in when the server reports one; mlx-lm does not, so type the number you started it with) and the line under the message box shows the estimated fill, e.g. “~3,400 tokens in context · 88% of 5,000”. From **85%** a **Migrate chat…** button appears: the model writes a one-page summary to edit and confirm, the old chat is filed in a folder named after it, and **RE: <title>** starts in that folder with the summary and the old chat's attachments.
+- **Long documents and the context window.** **Settings → Chats → Most document text per message** sets how much PDF, Word and text one message may carry (30,000 characters by default, up to 2,000,000; longer documents are cut at a page boundary with a note on the chip). Give a mode its model's **Context window** (the editor fills it in when the server reports one; mlx-lm and mlx_vlm do not, so type the number you started it with — see *Model servers, especially MLX* below) and the line under the message box shows the estimated fill, e.g. “~3,400 tokens in context · 88% of 5,000”. From **85%** a **Migrate chat…** button appears: the model writes a one-page summary to edit and confirm, the old chat is filed in a folder named after it, and **RE: <title>** starts in that folder with the summary and the old chat's attachments.
 - **Chats in and out.** Export uses a Save dialog. Import accepts a lilchat export or a Claude.ai `conversations.json`, and asks which mode to file the chats under.
 
 ## Where things are stored
@@ -62,6 +62,21 @@ To uninstall, quit lilchat, move `lilchat.app` to the Bin, and delete those two 
 ## Using it from another device
 
 lilchat can serve its UI on your network at `http://<mac-ip>:8889/`. This is on by default and can be switched off in Settings (restart to apply). Other devices can use the app, but they cannot read or change your API keys or read files on your Mac.
+
+## Model servers, especially MLX (mlx-lm / mlx_vlm)
+
+lilchat talks to any OpenAI-compatible chat-completions server. A few things are worth knowing when the model runs on Apple Silicon with MLX:
+
+- **Context window.** mlx-lm and mlx_vlm do not report their context length (`/v1/models` carries only the id and a few flags), so lilchat cannot fill in *Context window* in the mode editor by itself — type it in, or leave it blank. The model's trained window is in its `config.json`: `max_position_embeddings`, under `text_config` for vision-language models (Qwen4-35B-A3B says `1048576`). That is the ceiling, not a recommendation: a 35B model in 4-bit gets slower and less precise long before it. A smaller figure you are happy to stay under (128k, say) makes the fill meter and the 85% Migrate chat button arrive at a useful size; the real window makes the percentage literal and Migrate practically never shows.
+- **Long prefill timeout in `mlx_vlm.server`.** The server gives up if the first token takes longer than 600 seconds to arrive. Prefill runs at roughly 400 tokens a second on an M-series Mac for a 4-bit 35B model, so prompts past ~240,000 tokens (a whole book) can fail with `Timed out waiting for 600s for the next generated token` even though the model fits them. Raise the server's limit in the script that launches it, before the `python` line:
+
+  ```bash
+  export MLX_VLM_TOKEN_QUEUE_TIMEOUT=3600   # seconds; 600 by default
+  python -m mlx_vlm.server --model … --host 0.0.0.0 --port 8086
+  ```
+
+  Screenplays, papers and other documents of a few dozen thousand tokens prefill in a minute or two and never meet this limit. Ollama, llama.cpp's server, vLLM and LM Studio do not have this per-request first-token timer.
+- **Fill percentages are estimates.** lilchat counts about four characters to a token for Latin text and one token per character for Chinese and Japanese; dense text full of citations and numbers tokenizes finer, so the real prompt can be 15–20% larger than the number under the message box. Leave room.
 
 ## Limits
 
